@@ -849,6 +849,45 @@ export function boundsOf(els: Iterable<El>, withComments = false): Box | null {
   return b ? { x: b.x1, y: b.y1, w: b.x2 - b.x1, h: b.y2 - b.y1 } : null;
 }
 
+/**
+ * 場所を書かずに足す、外側の要素（まとめの帯、セクション、型）の左上。
+ * - 帯（band）: 帯の段。今ある帯のいちばん右の端から OUTER_GAP 空けて、いちばん上の帯と上の端をそろえる。
+ *   そこに帯でない要素が近ければ、その右へ OUTER_GAP 空けてずらす（段の高さは変えない）。帯が無ければ、全体の右
+ * - セクションと型（section）: 帯の下の段。帯でない要素の全体の右に置く。上の端は、帯でない要素の上の端と、
+ *   いちばん背の低い帯の下の端から OUTER_GAP の、低いほう。そこから、帯に近ければ、その帯の下へよける。
+ *   帯でない要素が無ければ、帯の下の左の端
+ * WHY 帯とセクションを分ける: 全体の右・全体の上に置くと、帯の段に入る。後から足した帯とぶつかり、format で列に数えられる
+ */
+export function outerSpot(els: readonly El[], kind: "band" | "section", size: { w: number; h: number }): Point {
+  const bands = els.flatMap((el) => (el.type === "summary" ? (boxOf(el) ?? []) : []));
+  const others = els.flatMap((el) => (el.type !== "summary" && el.type !== "comment" ? (boxOf(el) ?? []) : []));
+  const near = (x: number, y: number, b: Box): boolean => x - OUTER_GAP < b.x + b.w && b.x < x + size.w + OUTER_GAP && y - OUTER_GAP < b.y + b.h && b.y < y + size.h + OUTER_GAP;
+  if (kind === "band") {
+    if (bands.length === 0) {
+      const all = boundsOf(els);
+      return all ? [all.x + all.w + OUTER_GAP, all.y] : [0, 0];
+    }
+    const y = Math.min(...bands.map((b) => b.y));
+    let x = Math.max(...bands.map((b) => b.x + b.w)) + OUTER_GAP;
+    for (;;) {
+      const hit = others.find((b) => near(x, y, b));
+      if (!hit) return [x, y];
+      x = hit.x + hit.w + OUTER_GAP;
+    }
+  }
+  const layer = boundsOf(els.filter((el) => el.type !== "summary"));
+  if (!layer) return bands.length === 0 ? [0, 0] : [Math.min(...bands.map((b) => b.x)), Math.max(...bands.map((b) => b.y + b.h)) + OUTER_GAP];
+  const x = layer.x + layer.w + OUTER_GAP;
+  // WHY 帯の下の端も見る: 帯の段に付箋などがあると、帯でない要素の上の端が帯の段に入る
+  let y = bands.length === 0 ? layer.y : Math.max(layer.y, Math.min(...bands.map((b) => b.y + b.h)) + OUTER_GAP);
+  // 帯との間が OUTER_GAP より狭ければ、その帯の下の端から OUTER_GAP 空けた所へ下げる。下げた先で、別の帯に近ければ、また下げる
+  for (;;) {
+    const hit = bands.find((b) => near(x, y, b));
+    if (!hit) return [x, y];
+    y = hit.y + hit.h + OUTER_GAP;
+  }
+}
+
 function overlaps(a: Box, b: Box, gap: number): boolean {
   return a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
 }
@@ -1237,6 +1276,16 @@ function placeInside(els: El[], container: El, size: { w: number; h: number }): 
   return [left, top];
 }
 
+/**
+ * 自由なセクション（cols の無いもの）に、場所を書かずに入れるときの場所（placeInside）と、入れた後のセクションの幅と高さ。
+ * add の in と move が通る。WHY 1 か所: 片方だけ直すと、足したときと移したときで置く場所が食い違う
+ */
+function placeInFree(els: El[], container: El, size: { w: number; h: number }): { at: Point; w: number; h: number } {
+  const cb = boxOf(container) ?? { x: 0, y: 0, w: 0, h: 0 };
+  const at = placeInside(els, container, size);
+  return { at, w: Math.max(cb.w, at[0] + size.w + PAD - cb.x), h: Math.max(cb.h, at[1] + size.h + PAD - cb.y) };
+}
+
 // ---- 操作 ----
 
 export interface Applied {
@@ -1422,8 +1471,8 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
    * set は、伸びた付箋の下の中身と、動かすセクションの枠の中を、並べ直す前の位置で読む。in で足して仮の場所にある要素は、伸びの処理から除いてある。
    */
   const readsLayout = (op: Record<string, unknown>): boolean => {
-    // 型は、場所を書かなければ、全体の右に置く
-    if (op.op === "template" || op.op === "format") return true;
+    // 型は、場所を書かなければ、今ある要素から置き場所を決める（outerSpot）。move は、移す先のセクションの今の中身から場所を決める
+    if (op.op === "template" || op.op === "format" || op.op === "move") return true;
     // cols を外すと、in で足した要素を並べる機会が無くなる
     if (op.op === "set") return isRecord(op.patch) && op.patch.cols === null;
     if (op.op !== "add" || !isRecord(op.el)) return false;
@@ -1501,11 +1550,9 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
                 intoCols = c.id;
                 break place;
               }
-              const [x, y] = placeInside(doc.elements, c, size);
+              const { at: [x, y], w, h } = placeInFree(doc.elements, c, size);
               raw.x = x;
               raw.y = y;
-              const w = Math.max(cb.w, x + size.w + PAD - cb.x);
-              const h = Math.max(cb.h, y + size.h + PAD - cb.y);
               if (w !== cb.w || h !== cb.h) grown = { ...c, w, h };
               if (grown) push = growthPush(unitsBut(c.id), cb, { ...cb, w, h }, OUTER_GAP);
               if (grown && w > cb.w) widen = { id: c.id, before: cb, after: { ...cb, w, h } };
@@ -1516,6 +1563,8 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
               raw.x = target.box.x;
               raw.y = target.box.y;
               push = { units: units.filter((u) => u.box.y >= target.box.y), dy: size.h + OUTER_GAP };
+            } else if (type === "summary" || type === "container") {
+              [raw.x, raw.y] = outerSpot(doc.elements, type === "summary" ? "band" : "section", size);
             } else {
               const b = boundsOf(doc.elements);
               raw.x = b ? b.x + b.w + OUTER_GAP : 0;
@@ -1655,6 +1704,34 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
         remove(op.id);
         break;
       }
+      case "move": {
+        // 今ある要素を、別のセクションへ移す。id と欄はそのままで、場所だけを、in で足したときと同じ決まりで決める。
+        // WHY rm と add にしない: 消して足し直すと、id が同じでも、返事の removed と added の両方に載り、画面が要素を消してしまう。人の変更の記録も消える
+        // 場所を決めた後は、set（x・y と、セクションが伸びるなら、その w・h）の操作にして、この後ろに差し込む
+        const el = typeof op.id === "string" ? byId.get(op.id) : undefined;
+        if (!el) return fail(`${at}: id ${JSON.stringify(op.id)} の要素が無い`);
+        if (!isSolid(el)) return fail(`${at}: move で移せるのは、付箋・文字・表・画像・ガント。${el.id} は ${el.type}`);
+        const c = typeof op.in === "string" ? byId.get(op.in) : undefined;
+        if (!c || c.type !== "container") return fail(`${at}: in のセクションが無い: ${JSON.stringify(op.in)}`);
+        if (membersOf(doc.elements, c).some((m) => m.id === el.id)) return fail(`${at}: ${el.id} は、もう ${c.id} の中にある`);
+        const unknown = Object.keys(op).find((k) => !["op", "id", "in"].includes(k));
+        if (unknown !== undefined) return fail(`${at}: move に ${unknown} は無い。書けるのは id と in だけ`);
+        const cb = boxOf(c) ?? { x: 0, y: 0, w: 0, h: 0 };
+        const size = sizeOf(el);
+        const sets: Record<string, unknown>[] = [];
+        if (c.cols !== undefined) {
+          // 列で並べるセクションでは、中心が枠の右下の角のすぐ内側に来る所に置く。並べ直しが、この位置から、列の最後に入れる。
+          // WHY 中心で決める: 中身かどうかは中心で決まる。中身の下に置くと、中心が枠の外に出て、中身にならない
+          sets.push({ op: "set", id: el.id, patch: { x: cb.x + cb.w - 1 - size.w / 2, y: cb.y + cb.h - 1 - size.h / 2 } });
+        } else {
+          const { at: [x, y], w, h } = placeInFree(doc.elements, c, size);
+          if (w !== cb.w || h !== cb.h) sets.push({ op: "set", id: c.id, patch: { w, h } });
+          sets.push({ op: "set", id: el.id, patch: { x, y } });
+        }
+        queue.splice(i + 1, 0, ...sets);
+        labels.splice(i + 1, 0, ...sets.map(() => `${at}（move の展開）`));
+        break;
+      }
       case "compact":
         // compact は format に統合した。前に書かれた手順のために、案内だけを残す
         return fail(`${at}: compact は format に統合した。xwb format を使う（apply では {"op":"format"}。中身より背の高いセクションを縮めてから揃える）`);
@@ -1681,8 +1758,7 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
         break;
       }
       case "template": {
-        // 場所を書かなければ、全体の右に置く。id を書かなければ、tp に連番を付けて振る
-        const b = boundsOf(doc.elements);
+        // 場所を書かなければ、帯の下の段（outerSpot）に置く。id を書かなければ、tp に連番を付けて振る
         // WHY 番号を使い回さない: 消した型と同じ id を振ると、人が消した記録（pending）が、別の中身を「直した」記録に化ける。
         // 要素の連番（doc.seq）を進めて使う。
         // WHY 尾の付いた id も見る: 型は「tp3-l」のように尾を付けた id の要素だけを足し、「tp3」という id の要素は作らない
@@ -1693,10 +1769,13 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
         }
         // 型は、id を、全体を囲む透明な枠の id に使う
         if (typeof op.id === "string" && byId.has(op.id)) return fail(`${at}: id ${op.id} の要素はもうある。型は、この id を、全体を囲む透明な枠に使う。別の id を書く`);
-        const expanded = expandTemplate(op, b ? [b.x + b.w + OUTER_GAP, b.y] : [0, 0], `tp${doc.seq}`);
+        // 置き場所は、型の大きさで決まる（帯をよける）。一度原点で展開して、全体の大きさを読む
+        const trial = expandTemplate(op, [0, 0], `tp${doc.seq}`);
+        if (!trial.ok) return fail(`${at}: ${trial.error}`);
+        const expanded = expandTemplate(op, outerSpot(doc.elements, "section", trial.value.size), `tp${doc.seq}`);
         if (!expanded.ok) return fail(`${at}: ${expanded.error}`);
-        queue.splice(i + 1, 0, ...expanded.value);
-        labels.splice(i + 1, 0, ...expanded.value.map(() => `${at}（${String(op.kind)} の展開）`));
+        queue.splice(i + 1, 0, ...expanded.value.ops);
+        labels.splice(i + 1, 0, ...expanded.value.ops.map(() => `${at}（${String(op.kind)} の展開）`));
         break;
       }
       case "restore": {
@@ -1840,7 +1919,7 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
         break;
       }
       default:
-        return fail(`${at}: op は add | set | rm | title | say | order | template | format のどれか`);
+        return fail(`${at}: op は add | set | rm | move | title | say | order | template | format のどれか`);
     }
   }
 

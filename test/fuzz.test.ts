@@ -2,7 +2,7 @@
 // 回数は、ふだんは数秒で終わる数。増やすときは XWB_FUZZ_SEEDS=3000 bun test test/fuzz.test.ts
 // 落ちたら、出力の seed と操作を、手で書いたテスト（model.test.ts、restore.test.ts）に写してから直す。
 import { expect, test } from "bun:test";
-import { applyOps, boxOf, emptyDoc, isRecord, isSolid, membersOf } from "../src/shared/model.ts";
+import { applyOps, boxOf, emptyDoc, isRecord, isSolid, membersOf, OUTER_GAP, type Box } from "../src/shared/model.ts";
 import { agentOp, bandOverlaps, board, gesture, overlaps, rng, violations } from "./random.ts";
 import { send, undone, type Op } from "./screen.ts";
 import { filterOf } from "../src/shared/summary.ts";
@@ -162,4 +162,54 @@ test("付箋の状態を変えて、まとめの帯が伸び縮みしても、�
   }
   expect(broken).toEqual([]);
   expect(tried).toBeGreaterThan(SEEDS * 3);
+}, TIMEOUT);
+
+test("場所を書かずに足したセクションと型は、帯の段に入らず、帯から 60 以上離れ、その後の format で帯は動かない", () => {
+  const broken: unknown[] = [];
+  let tried = 0;
+  const apart = (a: Box, b: Box): boolean => a.x + a.w + OUTER_GAP <= b.x || b.x + b.w + OUTER_GAP <= a.x || a.y + a.h + OUTER_GAP <= b.y || b.y + b.h + OUTER_GAP <= a.y;
+  for (let seed = 1; seed <= SEEDS; seed++) {
+    const r = rng(seed);
+    let doc = board(r);
+    // 帯の段。いくつかの帯を、セクションの上に、場所を書いて並べる。帯は行の無い条件にして、高さを 108 にそろえる（帯の段がセクションにかからない）
+    const top = Math.min(0, ...doc.elements.flatMap((e) => (boxOf(e)?.y ?? [])));
+    const bands = Math.floor(r() * 4) + 1;
+    const withBands = applyOps(doc, Array.from({ length: bands }, (_, i) => ({ op: "add", el: { id: `band${i}`, type: "summary", show: { tag: "無い札" }, x: i * 540 + Math.floor(r() * 3) * 100, y: top - 400 + Math.floor(r() * 3) * 40 } })));
+    if (!withBands.ok) {
+      broken.push({ seed, bands: withBands.error });
+      continue;
+    }
+    doc = withBands.value.doc;
+    tried += 1;
+    const kinds = [
+      { op: "add", el: { id: "new", type: "container" } },
+      { op: "template", kind: "tree", id: "new", root: { text: "根", children: ["a", "b"] } },
+      { op: "template", kind: "versus", id: "new", left: { title: "左" }, right: { title: "右" } },
+      { op: "template", kind: "matrix", id: "new", xAxis: { label: "x", low: "l", high: "h" }, yAxis: { label: "y", low: "l", high: "h" }, cells: [[{ title: "a" }, { title: "b" }], [{ title: "c" }, { title: "d" }]] },
+    ];
+    const op = kinds[Math.floor(r() * kinds.length)];
+    const added = applyOps(doc, [op]);
+    if (!added.ok) {
+      broken.push({ seed, error: added.error });
+      continue;
+    }
+    const after = added.value.doc;
+    const placed = boxOf(after.elements.find((e) => e.id === "new") ?? { id: "x", type: "shape" });
+    const bandBoxes = after.elements.flatMap((e) => (e.type === "summary" ? [{ id: e.id, box: boxOf(e) }] : []));
+    for (const b of bandBoxes) if (placed && b.box && !apart(placed, b.box)) broken.push({ seed, near: b.id, placed, band: b.box });
+    // 帯の段に入らない。WHY: 帯の段の右に置くと、後から場所を書いて足した帯とぶつかる（会議のボードで起きた）
+    const rowBottom = Math.min(...bandBoxes.flatMap((b) => (b.box ? [b.box.y + b.box.h] : [])));
+    if (placed && placed.y < rowBottom + OUTER_GAP) broken.push({ seed, inBandRow: placed, rowBottom });
+    const formatted = applyOps(after, [{ op: "format" }]);
+    if (!formatted.ok) {
+      broken.push({ seed, format: formatted.error });
+      continue;
+    }
+    for (const b of bandBoxes) {
+      const now = boxOf(formatted.value.doc.elements.find((e) => e.id === b.id) ?? { id: "x", type: "shape" });
+      if (now?.x !== b.box?.x || now?.y !== b.box?.y) broken.push({ seed, moved: b.id, before: b.box, after: now });
+    }
+  }
+  expect(broken).toEqual([]);
+  expect(tried).toBe(SEEDS);
 }, TIMEOUT);

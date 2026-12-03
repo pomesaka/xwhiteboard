@@ -257,6 +257,9 @@ export function agentOp(r: Rng, doc: Doc, n: number): Op {
   if (k < 0.84) return { op: "rm", id: pick(r, ids) };
   if (k < 0.9) return { op: "order", id: pick(r, ids), to: pick(r, ["front", "back"]) };
   if (k < 0.95) return { op: "format" };
+  // 今ある要素を、別のセクションへ移す。断られる組み合わせ（もう中にある）は、呼ぶ側が捨てる
+  const movable = doc.elements.filter(isSolid);
+  if (k < 0.98 && movable.length > 0) return { op: "move", id: pick(r, movable).id, in: pick(r, sections).id };
   return noop;
 }
 

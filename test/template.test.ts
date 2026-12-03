@@ -122,6 +122,12 @@ describe("型は、ふつうの要素に展開される", () => {
     expect(Math.min(...doc.elements.filter((e) => e.id !== "a").map((e) => boxOf(e)?.x ?? Infinity))).toBe(260);
   });
 
+  test("場所を書かなければ、セクションと同じく帯の下の段に置く", () => {
+    const band = (id: string, x: number) => ({ op: "add", el: { id, type: "summary", show: "todo", x, y: 0, w: 480 } });
+    const doc = build([band("A", 0), band("B", 540), { op: "add", el: { id: "S", type: "container", x: 0, y: 168, w: 504, h: 100 } }, { op: "template", kind: "tree", id: "t", root: { text: "根", children: ["a"] } }]);
+    expect(doc.elements.find((e) => e.id === "t")).toMatchObject({ x: 564, y: 168 });
+  });
+
   const shape = (id?: string) => ({ op: "add", el: { ...(id === undefined ? {} : { id }), type: "shape", x: 0, y: 0, w: 200, h: 100 } });
   // 番号は、要素の連番（e1、e2…）と共通で、戻らない
   test.each([
@@ -178,7 +184,7 @@ describe("型の書き間違いは、理由を付けて断る", () => {
     ["付箋の欄の値が違う", { ...versus, left: cell("a", [{ text: "x", status: "done" }]) }, "status は"],
     ["木の根が無い", { op: "template", kind: "tree" }, "root"],
     ["id が 25 文字", { ...versus, id: "a".repeat(25) }, "24 文字まで"],
-    ["木の節が 41", { op: "template", kind: "tree", id: "tr", root: chain(41) }, "40 まで"],
+    ["木の節が 101", { op: "template", kind: "tree", id: "tr", root: chain(101) }, "100 まで"],
     ["木 tr の線（tr-1-2）と、木 tr-1 の節（tr-1-2）は、id がぶつかる", [tree, { ...tree, id: "tr-1" }], "はもうある"],
     ["versus の w が 527（枠の幅が 200 より狭い）", { ...versus, w: 527 }, "w は 528 以上"],
     ["matrix の w が 613（枠の幅が 200 より狭い）", { ...matrix, w: 613 }, "w は 614 以上"],

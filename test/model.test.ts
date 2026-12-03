@@ -82,6 +82,140 @@ describe("add は、書かなかった id・大きさ・場所を決める", () 
   });
 });
 
+describe("場所を書かない帯は帯の段に、セクションは帯の下の段に置く", () => {
+  // 帯は、付箋が無いので「無し」の 1 行で、高さ 108
+  const band = (id: string, x: number, y: number) => ({ op: "add", el: { id, type: "summary", show: "todo", x, y, w: 480 } });
+  const section = (id: string, x: number, y: number, w = 504, h = 100) => ({ op: "add", el: { id, type: "container", x, y, w, h } });
+  const wide = [band("A", 0, 0), band("B", 540, -20), section("S", 0, 168, 1504)];
+  const row = [band("A", 0, 0), band("B", 540, 0)];
+  test.each([
+    ["帯は、いちばん右の帯の右に、いちばん上の帯とそろえる（全体の右でない）", wide, { id: "n", type: "summary", show: "todo" }, { x: 1080, y: -20 }],
+    ["帯でない要素は、前と同じく全体の右", wide, { id: "n", type: "shape" }, { x: 1564, y: -20 }],
+    ["セクションは、帯でない要素の右。帯との縦の間がちょうど 60 なら下げない", [...row, section("S", 0, 168)], { id: "n", type: "container" }, { x: 564, y: 168 }],
+    ["帯との間が 60 より狭ければ、帯の下へ 60 空けて下げる", [...row, section("S", 0, 167)], { id: "n", type: "container" }, { x: 564, y: 168 }],
+    ["帯に重なる場所なら、帯の下へ下げる", [{ op: "add", el: { id: "T", type: "text", text: "見出し", x: 0, y: 0, w: 200 } }, band("A", 300, 0)], { id: "n", type: "container" }, { x: 260, y: 168 }],
+    ["下げた先でまた帯に近ければ、また下げる", [{ op: "add", el: { id: "T", type: "text", text: "見出し", x: 0, y: 0, w: 200 } }, band("A", 300, 0), band("B", 300, 200)], { id: "n", type: "container" }, { x: 260, y: 368 }],
+    ["帯しか無ければ、帯の下の左の端", [band("A", 100, 0), band("B", 700, -50)], { id: "n", type: "container" }, { x: 100, y: 168 }],
+    ["空のボードのセクションは原点", [], { id: "n", type: "container" }, { x: 0, y: 0 }],
+    ["帯の段の右に付箋があれば、帯はその右へよける", [...row, { op: "add", el: { id: "nt", type: "shape", x: 1080, y: 0 } }], { id: "n", type: "summary", show: "todo" }, { x: 1360, y: 0 }],
+    ["帯の段に付箋があっても、セクションは帯の段より下に置く", [...row, { op: "add", el: { id: "nt", type: "shape", x: 1080, y: 0 } }], { id: "n", type: "container" }, { x: 1360, y: 168 }],
+  ])("%s", (_name, before, el, expected) => {
+    expect(find(build([...before, { op: "add", el }]), "n")).toMatchObject(expected);
+  });
+});
+
+describe("move は、今ある要素を別のセクションへ移す", () => {
+  const free = { op: "add", el: { id: "s", type: "container", x: 100, y: 100, w: 504, h: 160 } };
+  const cols = { op: "add", el: { id: "c", type: "container", x: 700, y: 100, w: 504, cols: 1 } };
+  const loose = (id: string, extra: Record<string, unknown> = {}) => ({ op: "add", el: { id, type: "shape", x: 0, y: 600, ...extra } });
+  const into = (section: string, id: string) => ({ op: "add", in: section, el: { id, type: "shape" } });
+  const move = (id: string, section: string) => ({ op: "move", id, in: section });
+
+  test("id と欄はそのままで、場所だけが変わる。返事では updated にだけ入る", () => {
+    const base = build([free, loose("a", { text: "本文", status: "todo", tag: "作業" })]);
+    const r = applyOps(base, [move("a", "s")]);
+    if (!r.ok) throw new Error(r.error);
+    expect(find(r.value.doc, "a")).toMatchObject({ id: "a", text: "本文", status: "todo", tag: "作業", x: 124, y: 152 });
+    expect(r.value.updated.map((e) => e.id)).toContain("a");
+    expect([...r.value.added, ...r.value.removed].map((e) => e.id)).not.toContain("a");
+  });
+
+  test.each([
+    ["空の自由なセクションは左上", [], { x: 124, y: 152 }],
+    ["中身が 1 つなら右隣", [into("s", "b")], { x: 360, y: 152 }],
+    ["中身が 2 つなら次の行", [into("s", "b"), into("s", "d")], { x: 124, y: 278 }],
+  ])("自由なセクションへ: %s", (_name, before, expected) => {
+    expect(find(build([free, ...before, loose("a"), move("a", "s")]), "a")).toMatchObject(expected);
+  });
+
+  test("自由なセクションに入りきらなければ、セクションが伸びる", () => {
+    expect(find(build([free, into("s", "b"), into("s", "d"), loose("a"), move("a", "s")]), "s")).toMatchObject({ h: 312 });
+  });
+
+  test("列で並べるセクションへ移すと、並ぶ順の最後に入り、セクションが伸びる", () => {
+    const before = build([cols, into("c", "b"), into("c", "d"), loose("a")]);
+    const after = build([move("a", "c")], before);
+    const c = find(after, "c");
+    if (!c) throw new Error("c が無い");
+    expect(membersOf(after.elements, c).map((e) => e.id)).toEqual(["b", "d", "a"]);
+    expect(c.h ?? 0).toBeGreaterThan(find(before, "c")?.h ?? 0);
+  });
+
+  test("要素の並びでセクションの中身より前にある要素も、移すと列の最後に入る", () => {
+    // WHY: 列の並ぶ順は要素の並びの順で持つ。移した要素は、置いた位置から並ぶ場所が決まる
+    const doc = build([loose("a"), cols, into("c", "b"), into("c", "d"), move("a", "c")]);
+    const c = find(doc, "c");
+    if (!c) throw new Error("c が無い");
+    expect(membersOf(doc.elements, c).map((e) => e.id)).toEqual(["b", "d", "a"]);
+  });
+
+  test("自由なセクションが移した要素で伸びると、下と右のものがずれる", () => {
+    const below = { op: "add", el: { id: "under", type: "container", x: 100, y: 320, w: 504, h: 160 } };
+    const right = { op: "add", el: { id: "side", type: "container", x: 664, y: 100, w: 504, h: 160 } };
+    const doc = build([free, below, right, into("s", "b"), into("s", "d"), loose("a", { y: 900 }), loose("wide", { x: 0, y: 1200, w: 600 }), move("a", "s"), move("wide", "s")]);
+    expect(find(doc, "s")?.h ?? 0).toBeGreaterThan(160);
+    expect(find(doc, "under")?.y ?? 0).toBeGreaterThan(320);
+    expect(find(doc, "side")?.x ?? 0).toBeGreaterThan(664);
+  });
+
+  test("空の列のセクションへ移すと、先頭の位置に入る", () => {
+    const doc = build([cols, loose("a"), move("a", "c")]);
+    expect(find(doc, "a")).toMatchObject({ x: 724, y: 152 });
+  });
+
+  test("列で並べるセクションから移すと、残りが前に詰まり、もとのセクションが縮む", () => {
+    const before = build([cols, into("c", "b"), into("c", "d"), into("c", "e"), free]);
+    const after = build([move("b", "s")], before);
+    const c = find(after, "c");
+    if (!c) throw new Error("c が無い");
+    expect(membersOf(after.elements, c).map((e) => e.id)).toEqual(["d", "e"]);
+    expect(find(after, "d")).toMatchObject({ y: find(before, "b")?.y });
+    expect(c.h ?? 0).toBeLessThan(find(before, "c")?.h ?? 0);
+  });
+
+  test("自由なセクションから移すと、もとのセクションの中身でなくなる", () => {
+    const doc = build([free, into("s", "b"), cols, move("b", "c")]);
+    const s = find(doc, "s");
+    if (!s) throw new Error("s が無い");
+    expect(membersOf(doc.elements, s).map((e) => e.id)).not.toContain("b");
+  });
+
+  test("要素につながった矢印は、つながったまま残る", () => {
+    const r = applyOps(build([free, loose("a"), loose("b", { x: 400 }), { op: "add", el: { id: "ar", type: "arrow", from: "a", to: "b" } }]), [move("a", "s")]);
+    if (!r.ok) throw new Error(r.error);
+    expect(find(r.value.doc, "ar")).toMatchObject({ from: "a", to: "b" });
+    expect(r.value.removed).toEqual([]);
+  });
+
+  const base = build([
+    free,
+    into("s", "inside"),
+    loose("a"),
+    { op: "add", el: { id: "band", type: "summary", show: "todo", x: 0, y: -300 } },
+    { op: "add", el: { id: "ar", type: "arrow", from: [0, 0], to: [50, 50] } },
+    { op: "add", el: { id: "st", type: "stroke", points: [[0, 0], [10, 10]] } },
+    { op: "add", el: { id: "cm", type: "comment", x: 0, y: 900 } },
+    { op: "add", el: { id: "s2", type: "container", x: 0, y: 1200 } },
+  ]);
+  test.each([
+    ["無い id", { op: "move", id: "nope", in: "s" }, "id"],
+    ["in を書かない", { op: "move", id: "a" }, "in"],
+    ["in のセクションが無い", { op: "move", id: "a", in: "nope" }, "in"],
+    ["in が付箋", { op: "move", id: "a", in: "inside" }, "in"],
+    ["セクションは移せない", { op: "move", id: "s2", in: "s" }, "container"],
+    ["まとめの帯は移せない", { op: "move", id: "band", in: "s" }, "summary"],
+    ["矢印は移せない", { op: "move", id: "ar", in: "s" }, "arrow"],
+    ["線は移せない", { op: "move", id: "st", in: "s" }, "stroke"],
+    ["コメントは移せない", { op: "move", id: "cm", in: "s" }, "comment"],
+    ["もうそのセクションの中にある", { op: "move", id: "inside", in: "s" }, "もう s の中にある"],
+    ["id と in のほかの項目を書いた", { op: "move", id: "a", in: "s", x: 0 }, "x"],
+  ])("断る: %s", (_name, op, message) => {
+    const r = applyOps(base, [op]);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toContain(message);
+  });
+});
+
 describe("add の in は、セクションの中で重ならない場所に置く", () => {
   const section = { op: "add", el: { id: "s", type: "container", x: 100, y: 100, w: 504, h: 160 } };
   const note = (id: string, extra: Record<string, unknown> = {}) => ({ op: "add", in: "s", el: { id, type: "shape", ...extra } });
@@ -241,6 +375,7 @@ describe("操作のまとまりは、1 つでも失敗したら全部を取り�
     ["無いセクションに入れる", [{ op: "add", in: "nope", el: { type: "shape" } }], "in のセクションが無い"],
     ["in と座標を両方書く", [{ op: "add", in: "a", el: { type: "shape", x: 0, y: 0 } }], "どれか 1 つだけ書く"],
     ["無い要素の上に差し込む", [{ op: "add", above: "nope", el: { type: "shape" } }], "above の要素が無い"],
+    ["移した後に、無い要素を移す", [{ op: "add", el: { id: "s", type: "container", x: 0, y: 300 } }, { op: "move", id: "a", in: "s" }, { op: "move", id: "zz", in: "s" }], "ops[2]"],
   ])("%s", (_name, ops, message) => {
     const r = applyOps(base, ops);
     expect(r.ok).toBe(false);

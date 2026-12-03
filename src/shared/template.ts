@@ -26,7 +26,8 @@ const TITLE_ROW = 64;
 /** 木の箱の高さと、段の間。箱の幅は、付箋の既定の幅 */
 const NODE_H = 72;
 const NODE_GAP_X = 70;
-const MAX_TREE_NODES = 40;
+/** 節の数の上限。id は「型の id（24 文字まで）-親-子」で、3 桁の番号まで要素の id の上限（40 文字）に収まる */
+const MAX_TREE_NODES = 100;
 /** 透明な枠の、左右の余白の合計。w（型の全体の幅）は、透明な枠の幅。関数で読む理由は noteSize と同じ（model.ts の PAD が、まだ初期化されていない） */
 const framePad = (): number => PAD * 2;
 
@@ -231,10 +232,10 @@ function tree(op: Record<string, unknown>, id: string, [x0, y0]: Point): Res<Ops
 }
 
 /**
- * 型の操作（{ op: "template", kind, id?, x?, y?, … }）を、要素を足す操作の並びにする。
+ * 型の操作（{ op: "template", kind, id?, x?, y?, … }）を、要素を足す操作の並びと、全体（透明な枠）の大きさにする。
  * origin は、x・y を書かなかったときの左上。prefix は、id を書かなかったときの id の頭。
  */
-export function expandTemplate(op: Record<string, unknown>, origin: Point, prefix: string): Res<Ops> {
+export function expandTemplate(op: Record<string, unknown>, origin: Point, prefix: string): Res<{ ops: Ops; size: { w: number; h: number } }> {
   const kind = TEMPLATES.find((k) => k === op.kind);
   if (!kind) return fail(`kind は ${TEMPLATES.join(" | ")} のどれか`);
   const id = op.id ?? prefix;
@@ -253,15 +254,16 @@ export function expandTemplate(op: Record<string, unknown>, origin: Point, prefi
   const inner: Point = [at[0] + PAD, at[1] + PAD];
   const body = kind === "matrix" ? matrix(op, id, inner) : kind === "versus" ? versus(op, id, inner) : tree(op, id, inner);
   if (!body.ok) return body;
-  return { ok: true, value: [frameOp(id, at, body.value), ...body.value] };
+  const frame = frameBox(at, body.value);
+  return { ok: true, value: { ops: [{ op: "add", el: { id, type: "container", frame: "none", ...frame } }, ...body.value], size: { w: frame.w, h: frame.h } } };
 }
 
 /**
- * 型の全体を囲む透明な枠（frame: "none"）を足す操作。id は型の id、左上は at、右と下は、中身の外側から PAD 空ける。
+ * 型の全体を囲む透明な枠（frame: "none"）の場所と大きさ。左上は at、右と下は、中身の外側から PAD 空ける。
  * WHY 囲む: 型の枠どうし（matrix と versus）は矢印でつながっていない。囲まないと、format が枠を 1 つずつ列に揃えて、2×2 や左右の並びが崩れる。
  * tree も、節の位置で親子を表すので囲む。
  */
-function frameOp(id: string, [x, y]: Point, ops: Ops): Record<string, unknown> {
+function frameBox([x, y]: Point, ops: Ops): Box {
   const boxes = ops.flatMap((o): Box[] => {
     const r = parseEl(o.el);
     const b = r.ok ? boxOf(r.value) : null;
@@ -269,5 +271,5 @@ function frameOp(id: string, [x, y]: Point, ops: Ops): Record<string, unknown> {
   });
   const right = Math.max(x + PAD, ...boxes.map((b) => b.x + b.w));
   const bottom = Math.max(y + PAD, ...boxes.map((b) => b.y + b.h));
-  return { op: "add", el: { id, type: "container", frame: "none", x, y, w: right + PAD - x, h: bottom + PAD - y } };
+  return { x, y, w: right + PAD - x, h: bottom + PAD - y };
 }

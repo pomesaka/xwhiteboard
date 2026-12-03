@@ -15,6 +15,7 @@ const USAGE = `xwb: ローカルで動くホワイトボード
   xwb open <board> [--title 題名] [--no-open]   ボードを開く（無ければ作る）。URL を返す
   xwb add <board> [json|-] [--in セクションの id | --above 要素の id]
                                                 要素を足す（1 つか配列）。足した要素を返す
+  xwb move <board> <id>... --in <セクションの id>  今ある要素を、別のセクションへ移す（id と欄はそのまま）
   xwb set <board> <id> <json>                   要素の項目を変える（null で項目を消す）
   xwb rm <board> <id>...                        要素を消す
   xwb apply <board> [json|-]                    add・set・rm・title をまとめて 1 回で行う
@@ -118,12 +119,22 @@ async function main(): Promise<void> {
       return;
     }
     case "add": {
+      // WHY 2 つめより後の JSON を断る: 黙って最初の 1 つだけを足すと、残りが足されなかったことに気づけない
+      if (pos.length > 2) throw new CliError("要素は 1 つの JSON で渡す。いくつも足すなら、配列（[{…},{…}]）で渡す");
       const input = await jsonArg(pos[1]);
       const into = flags.get("--in");
       const above = flags.get("--above");
       const ops = (Array.isArray(input) ? input : [input]).map((el) => ({ op: "add", el, ...(into === undefined ? {} : { in: into }), ...(above === undefined ? {} : { above }) }));
       const res = await call("/api/ops", { board: boardArg(pos[0]), ops });
       print(isRecord(res) ? res.added : res);
+      return;
+    }
+    case "move": {
+      if (!pos[1]) throw new CliError("id を指定する");
+      const into = flags.get("--in");
+      if (into === undefined) throw new CliError("--in で、移す先のセクションの id を指定する");
+      const res = await call("/api/ops", { board: boardArg(pos[0]), ops: pos.slice(1).map((id) => ({ op: "move", id, in: into })) });
+      print(isRecord(res) && Array.isArray(res.updated) ? res.updated.map((e) => (isRecord(e) ? e.id : e)) : res);
       return;
     }
     case "set": {
