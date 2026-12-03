@@ -1,7 +1,7 @@
 // ボードのデータの形と、操作（add・set・rm・say・order・format・title・template）の適用。
 // サーバー、CLI、ブラウザ、変換が同じ規則で要素を検証できるよう、ここだけに置く。
 import { GANTT_STATUS, GANTT_UNITS, ganttLayout, parseDay, type GanttBar, type GanttMark, type GanttSegment, type GanttUnit } from "./gantt.ts";
-import { isBoardRef, plainText } from "./rich.ts";
+import { FILE_LINK_EXT, isBoardRef, isFileRef, plainText } from "./rich.ts";
 import { formatOp } from "./format.ts";
 import { collect, itemsOf, rowsFor } from "./summary.ts";
 import { expandTemplate } from "./template.ts";
@@ -338,7 +338,7 @@ export function parseEl(raw: unknown): Res<El> {
         el[k] = v;
         break;
       case "href":
-        if (typeof v !== "string" || !(/^https?:\/\/\S+$/.test(v) || isBoardRef(v))) return fail("href は http:// か https:// で始まる URL か、ほかのボードへの相対パス（.board.json で終わる）");
+        if (typeof v !== "string" || !(/^https?:\/\/\S+$/.test(v) || isBoardRef(v) || isFileRef(v))) return fail(`href は http:// か https:// で始まる URL か、ほかのボードへの相対パス（.board.json で終わる）か、ローカルのファイルへの相対パス（${FILE_LINK_EXT.map((e) => `.${e}`).join("・")} で終わる）`);
         el.href = v;
         break;
       case "status":

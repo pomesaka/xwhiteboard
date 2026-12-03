@@ -46,6 +46,8 @@ describe("parseEl は、形に合わない要素を理由を付けて断る", ()
     ["画像の src が絶対パス", { id: "a", type: "image", x: 0, y: 0, w: 1, h: 1, src: "/etc/x.png" }, "src は"],
     ["画像の href が http でもボードでもない", { id: "a", type: "image", x: 0, y: 0, w: 1, h: 1, src: "x.png", href: "javascript:alert(1)" }, "href は"],
     ["画像の href が絶対パスのボード", { id: "a", type: "image", x: 0, y: 0, w: 1, h: 1, src: "x.png", href: "/m/a.board.json" }, "href は"],
+    ["画像の href が絶対パスのファイル", { id: "a", type: "image", x: 0, y: 0, w: 1, h: 1, src: "x.png", href: "/m/a.md" }, "href は"],
+    ["画像の href が資料の形でないファイル", { id: "a", type: "image", x: 0, y: 0, w: 1, h: 1, src: "x.png", href: "a.exe" }, "href は"],
     ["大きさが 0", { id: "a", type: "shape", x: 0, y: 0, w: 0, h: 1 }, "w は正の数値"],
     ["線の点が 1 つ", { id: "a", type: "stroke", points: [[0, 0]] }, "points は"],
     ...(

@@ -6,7 +6,9 @@ import { COMMENT_IMAGE_DIR, COMMENT_IMAGE_MIME, commentImagePath, saveCommentIma
 import { applyOps, checkCommentImages, commentPayload, emptyDoc, isRecord, isSafeSrc, localDay, parseDoc, pendingChanges, serialize, trackHuman, type Applied, type Doc, type El, type Res } from "../shared/model.ts";
 import { checkBoard } from "../shared/check.ts";
 import { bandsOf, summarize } from "../shared/summary.ts";
-import { resolveBoardRef } from "../shared/rich.ts";
+import { resolveRef } from "../shared/rich.ts";
+import { fileLinkState, fileToken, repoRoot, servedFile } from "./local-files.ts";
+import { parseFileUrlPath, servedHeaders } from "../shared/file-link.ts";
 import { shoot } from "./shot.ts";
 import { loadToken, sameToken } from "./token.ts";
 
@@ -114,6 +116,9 @@ function snapshot(board: Board): unknown {
     elements: board.doc.elements,
     claims: [...board.claims.values()],
     focus: board.focus,
+    // ローカルのファイルへのリンクを、画面が /files/ の URL にするのに使う
+    repoRoot: repoRoot(board.path),
+    fileToken: fileToken(loadToken()),
   };
 }
 
@@ -221,6 +226,7 @@ export async function startServer(port: number): Promise<void> {
   const pageUrl = (path: string, extra = ""): string => `${origin}/?board=${encodeURIComponent(path)}${extra}`;
 
   const token = loadToken();
+  const filesToken = fileToken(token);
 
   const takeShot = async (board: Board, out: string, scale: number, comments = false): Promise<{ out: string; width: number; height: number }> =>
     unwrap(await shoot(`${pageUrl(board.path, `&export=1${comments ? "&comments=1" : ""}`)}#k=${token}`, board.doc, out, scale, comments), 500);
@@ -352,7 +358,7 @@ export async function startServer(port: number): Promise<void> {
       case "GET /api/check": {
         const board = getBoard(boardPath(q.get("board")));
         // style=1 で、書き方の提案も返す（xwb check --style）
-        return json({ issues: checkBoard(board.doc, { boardExists: (ref) => existsSync(resolveBoardRef(board.path, ref)), today: localDay(new Date()), style: q.get("style") === "1" }) });
+        return json({ issues: checkBoard(board.doc, { boardExists: (ref) => existsSync(resolveRef(board.path, ref)), fileLink: (ref) => fileLinkState(board.path, ref), today: localDay(new Date()), style: q.get("style") === "1" }) });
       }
       case "GET /api/changes":
         // 人がブラウザで変えて、まだ読み終えたことにしていない要素。読むだけでは消さない（議事録を書き直すときに読み直せるように）
@@ -445,6 +451,17 @@ export async function startServer(port: number): Promise<void> {
         return json({ error: "この接続元からは使えない" }, 403);
       }
       const url = new URL(req.url);
+      // ボードからリンクしたローカルのファイル。URL の形は src/shared/file-link.ts
+      if ((req.method === "GET" || req.method === "HEAD") && url.pathname.startsWith("/files/")) {
+        const asked = parseFileUrlPath(url.pathname);
+        if (asked === null) return json({ error: "返せないパス" }, 403);
+        if (!sameToken(asked.token, filesToken)) return json({ error: "トークンが合わない。ボードの画面から開き直す" }, 401);
+        // 返してよいのは、このサーバーで開いたボードのリポジトリだけ
+        const roots = new Set([...boards.keys()].flatMap((path) => repoRoot(path) ?? []));
+        const served = servedFile(roots, asked.root, asked.rel);
+        if (!served.ok) return json({ error: served.error }, served.status);
+        return new Response(Bun.file(served.path), { headers: servedHeaders(served.mime) });
+      }
       // 画面のファイルと ping には秘密が無いので、トークン無しで返す。ボードを読み書きする API は全部トークンを求める。
       // WHY 読む側にも求める: ボードには社外の会議の中身が入る
       // WHY クエリの k も受ける: EventSource と <img> は、ヘッダーを付けられない

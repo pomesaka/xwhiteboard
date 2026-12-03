@@ -1,7 +1,8 @@
 import { ALIGNS, CARRIABLE, COLORS, FONT, HEADS, MAX_COLS, MAX_COMMENT_IMAGES, NOTE_STATUS, NOTE_SUB_FONT, SHAPES, SIZES, STATUS_LABEL, SUMMARY_MIN_W, SUMMARY_W, TABLE_COL, dueLabel, isOverdue, localDay, metaParts, shortDay, statusBadge, boxOf, isRecord, isSolid, membersOf, parseEl, shifted, tableCols, textWidth, type Box, type El, type End, type Point } from "../shared/model.ts";
 
 import { LABEL_LIFT, arrowPath, labelSpot, routeArrow, type RouteEnd } from "../shared/route.ts";
-import { MARK_COLORS, isBoardRef, parseRich, resolveBoardRef, toggleMarkup, type Inline, type MarkupKind } from "../shared/rich.ts";
+import { fileUrlPath, repoRel } from "../shared/file-link.ts";
+import { MARK_COLORS, isBoardRef, isFileRef, parseRich, resolveRef, toggleMarkup, type Inline, type MarkupKind } from "../shared/rich.ts";
 import { svgSrc } from "./sketch.ts";
 import { GANTT_GROUP_H, GANTT_GROUP_ROW_H, segmentsOf, GANTT_MARK_H, GANTT_PAD, GANTT_ROW_H, GANTT_SCALE_H, GANTT_UNITS, dragBar, formatDay, ganttLayout, parseDay, type GanttBar } from "../shared/gantt.ts";
 import type { EndMark, ShapeKind } from "../shared/model.ts";
@@ -202,27 +203,61 @@ function div(cls: string, text?: string): HTMLDivElement {
   return d;
 }
 
-/** リンクの行き先を付ける。ほかのボードへのリンクは、data-board に相対パスを持たせて見分ける */
+/** ボードのあるリポジトリのルート（無ければ null）と、/files/ の URL に入れるトークン。サーバーがスナップショットで渡す */
+let files: { root: string | null; token: string } = { root: null, token: "" };
+
+/** リンクの行き先を付ける。ほかのボードは data-board に、ローカルのファイルは data-file に、相対パスを持たせて見分ける */
 function setLink(a: HTMLAnchorElement, href: string): void {
   if (isBoardRef(href)) {
     a.dataset.board = href;
-    a.href = `/?board=${encodeURIComponent(resolveBoardRef(boardPath, href))}`;
+    a.href = `/?board=${encodeURIComponent(resolveRef(boardPath, href))}`;
     a.title = `ボードを開く: ${href}`;
     return;
   }
-  a.href = href;
+  if (isFileRef(href)) {
+    a.dataset.file = href;
+    // WHY href にトークンを入れない: マウスを乗せたときと、リンクをコピーしたときに、トークンが見える。押したときに URL を作る
+    a.href = "#";
+    a.title = `ファイルを開く: ${href}`;
+  } else {
+    a.href = href;
+  }
   a.target = "_blank";
   a.rel = "noopener noreferrer";
 }
 
-/** リンクを開く。Web のリンクは別のタブで、ほかのボードは同じタブで開く（戻るボタンで元のボードへ戻れる） */
+/** ローカルのファイルを別のタブで開く。開けなければ、今のボードにとどまって知らせる */
+async function openFile(ref: string): Promise<void> {
+  if (files.root === null) {
+    toast(`リポジトリの中に無いボードからは、ファイルを開けない: ${ref}`);
+    return;
+  }
+  const rel = repoRel(files.root, boardPath, ref);
+  if (rel === null) {
+    toast(`リポジトリの外のファイルは開けない: ${ref}`);
+    return;
+  }
+  const url = fileUrlPath(files.token, files.root, rel);
+  const r = await fetch(url, { method: "HEAD" });
+  if (!r.ok) {
+    toast(`ファイルを開けない: ${ref}`);
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+/** リンクを開く。Web のリンクとローカルのファイルは別のタブで、ほかのボードは同じタブで開く（戻るボタンで元のボードへ戻れる） */
 async function openLink(a: HTMLAnchorElement): Promise<void> {
+  if (a.dataset.file !== undefined) {
+    await openFile(a.dataset.file);
+    return;
+  }
   const ref = a.dataset.board;
   if (ref === undefined) {
     window.open(a.href, "_blank", "noopener,noreferrer");
     return;
   }
-  const query = `board=${encodeURIComponent(resolveBoardRef(boardPath, ref))}`;
+  const query = `board=${encodeURIComponent(resolveRef(boardPath, ref))}`;
   // 行き先が無いか読めないときは、今のボードにとどまって知らせる
   const r = await api(`/api/board?${query}`);
   if (!r.ok) {
@@ -1190,6 +1225,8 @@ function renderClaims(raw: unknown): void {
 
 function loadSnapshot(raw: unknown): void {
   if (!isRecord(raw)) return;
+  // WHY 要素より先に: 要素を描くときに、ファイルへのリンクの URL を作る
+  files = { root: typeof raw.repoRoot === "string" ? raw.repoRoot : null, token: typeof raw.fileToken === "string" ? raw.fileToken : "" };
   const next = parseEls(raw.elements);
   const keep = new Set(next.map((e) => e.id));
   for (const id of [...els.keys()]) if (!keep.has(id)) drop(id);

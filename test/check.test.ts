@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { LEVEL, checkBoard as checkAll, type CheckContext, type IssueKind, type IssueLevel } from "../src/shared/check.ts";
 import { checkBoard } from "./check-style.ts";
 import { applyOps, emptyDoc } from "../src/shared/model.ts";
+import type { FileLinkState } from "../src/shared/file-link.ts";
 
 const add = (el: Record<string, unknown>) => ({ op: "add", el });
 const box = (id: string, x: number, y: number, extra: Record<string, unknown> = {}) => add({ id, type: "shape", shape: "rect", x, y, w: 200, h: 80, ...extra });
@@ -164,6 +165,31 @@ describe("ほかのボードへのリンクの行き先", () => {
   });
 });
 
+describe("ローカルのファイルへのリンクの行き先", () => {
+  const state: Record<string, FileLinkState> = { "ある.md": "ok", "無い.md": "missing", "../../外.html": "outside", "a.md": "no-repo", ".notes/a.md": "hidden" };
+  const fileLink = (ref: string): FileLinkState => state[ref] ?? "ok";
+  const run = (el: Record<string, unknown>, ctx: CheckContext = { fileLink }): string[] => {
+    const r = applyOps(emptyDoc("t"), [add(el)]);
+    if (!r.ok) throw new Error(r.error);
+    return checkBoard(r.value.doc, ctx).map((i) => `${i.kind}:${i.ids.join(",")}: ${i.message}`);
+  };
+  test.each([
+    ["行き先が無い", { id: "a", type: "shape", text: "[x](無い.md)" }, ["dead-link:a: a のリンクの行き先のファイルが無い。ボードのファイルからの相対パスに直す: 無い.md"]],
+    ["リポジトリの外", { id: "a", type: "shape", text: "[x](../../外.html)" }, ["dead-link:a: a のリンクの行き先が、ボードのあるリポジトリの外。xwb はリポジトリの中のファイルだけを開く。ファイルをリポジトリの中に置く: ../../外.html"]],
+    ["ボードがリポジトリの中に無い", { id: "a", type: "shape", text: "[x](a.md)" }, ["dead-link:a: a のリンクの行き先を開けない。ボードが、.jj か .git のあるリポジトリの中に無い。ボードをリポジトリの中に置く: a.md"]],
+    [". で始まるフォルダ", { id: "a", type: "shape", text: "[x](.notes/a.md)" }, ["dead-link:a: a のリンクの行き先が、. で始まるフォルダかファイル。xwb は隠したファイルを開かない。. で始まらない場所に置く: .notes/a.md"]],
+    ["開ける", { id: "a", type: "shape", text: "[x](ある.md)" }, []],
+    ["画像の href", { id: "i", type: "image", svg: "<svg/>", href: "無い.md" }, ["dead-link:i: i のリンクの行き先のファイルが無い。ボードのファイルからの相対パスに直す: 無い.md"]],
+    ["fileLink だけなら、ボードへのリンクは見ない", { id: "a", type: "shape", text: "[x](無い.board.json)" }, []],
+  ])("%s", (_name, el, expected) => {
+    expect(run(el)).toEqual(expected);
+  });
+
+  test("fileLink を渡さなければ見ない。boardExists にファイルのリンクは問わない", () => {
+    expect(run({ id: "a", type: "shape", text: "[x](無い.md)" }, { boardExists: () => false })).toEqual([]);
+  });
+});
+
 describe("リンクの形で書いていない URL", () => {
   // どの文字を URL と読むかは、test/rich.test.ts の表で確かめる。ここは、どの要素のどの文字を見るかと、案内の文
   const run = (el: Record<string, unknown>): string[] => {
@@ -197,6 +223,7 @@ describe("リンクの形で書いていない URL", () => {
     ["リンクの形で書いた URL は知らせない", { id: "a", type: "shape", text: "[仕様](https://example.com/a)" }, []],
     ["コードの中の URL は知らせない", { id: "a", type: "shape", text: "`https://example.com/a`" }, []],
     ["ほかのボードへのリンクとファイル名は知らせない", { id: "a", type: "shape", text: "[x](anken.board.json) と README.md" }, []],
+    ["ローカルのファイルへのリンクは知らせない", { id: "a", type: "shape", text: "[x](../notes/a.md)" }, []],
     ["付箋の見出し（title）と札（tag）は見ない（装飾が効かない）", { id: "a", type: "shape", title: "example.com", tag: "example.org", text: "本文" }, []],
     ["セクションの題名は見ない", { id: "s", type: "container", title: "https://example.com/a", x: 0, y: 0, w: 400, h: 200 }, []],
   ])("%s", (_name, el, expected) => {

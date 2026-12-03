@@ -5,7 +5,8 @@ import { FILL, HIGHLIGHT, PAPER, TABLE_CELL, TABLE_HEAD, colorDistance } from ".
 import { ganttLayout } from "./gantt.ts";
 import type { Color } from "./model.ts";
 import { collect, filterKey, filterOf, filterTitle, rowsFor } from "./summary.ts";
-import { bareUrls, isBoardRef, parseRich, plainText, type MarkColor } from "./rich.ts";
+import type { FileLinkState } from "./file-link.ts";
+import { bareUrls, isBoardRef, isFileRef, parseRich, plainText, type MarkColor } from "./rich.ts";
 import { LABEL_FONT, LABEL_LIFT, arrowPath, labelSpot } from "./route.ts";
 
 export type IssueKind =
@@ -33,7 +34,7 @@ export type IssueKind =
   | "duplicate-text"
   /** 同じ日付や金額が、3 つ以上の付箋や文字に書かれている */
   | "repeated-value"
-  /** ほかのボードへのリンクの行き先に、ファイルが無い */
+  /** ほかのボードかローカルのファイルへのリンクの行き先が無いか、開けない（リポジトリの外） */
   | "dead-link"
   /** URL が、リンクの形（[文字](https://…)）で書かれていなくて、押せない */
   | "bare-url"
@@ -170,6 +171,8 @@ const MIN_COL_W = 120;
 export interface CheckContext {
   /** ほかのボードへのリンクの行き先（相対パス）に、ファイルがあるか */
   boardExists?: (ref: string) => boolean;
+  /** ローカルのファイルへのリンクの行き先（相対パス）が、開けるか */
+  fileLink?: (ref: string) => FileLinkState;
   /** 今日の日付（YYYY-MM-DD）。期限切れ（overdue）を見るのに使う */
   today?: string;
   /** 書き方の提案（level: style）も返すか。渡さなければ、崩れだけ */
@@ -206,10 +209,19 @@ function richTexts(el: El): string[] {
   return [el.text ?? "", ...(el.head ?? []), ...(el.rows ?? []).flat()];
 }
 
-/** 要素に書かれた、ほかのボードへのリンクの行き先 */
-function boardRefs(el: El): string[] {
-  const inText = richTexts(el).flatMap((t) => parseRich(t).flatMap((b) => b.lines.flatMap((line) => line.flatMap((i) => (i.kind === "link" && isBoardRef(i.href) ? [i.href] : [])))));
-  return [...new Set([...inText, ...(el.href !== undefined && isBoardRef(el.href) ? [el.href] : [])])];
+/** ローカルのファイルへのリンクが開けない理由と、直し方（dead-link の知らせの文） */
+const FILE_LINK_PROBLEM: Record<FileLinkState, string | null> = {
+  ok: null,
+  missing: "のファイルが無い。ボードのファイルからの相対パスに直す",
+  outside: "が、ボードのあるリポジトリの外。xwb はリポジトリの中のファイルだけを開く。ファイルをリポジトリの中に置く",
+  "no-repo": "を開けない。ボードが、.jj か .git のあるリポジトリの中に無い。ボードをリポジトリの中に置く",
+  hidden: "が、. で始まるフォルダかファイル。xwb は隠したファイルを開かない。. で始まらない場所に置く",
+};
+
+/** 要素に書かれたリンクの行き先のうち、is が拾うもの（ほかのボードか、ローカルのファイル） */
+function linkRefs(el: El, is: (href: string) => boolean): string[] {
+  const inText = richTexts(el).flatMap((t) => parseRich(t).flatMap((b) => b.lines.flatMap((line) => line.flatMap((i) => (i.kind === "link" && is(i.href) ? [i.href] : [])))));
+  return [...new Set([...inText, ...(el.href !== undefined && is(el.href) ? [el.href] : [])])];
 }
 
 function intersection(a: Box, b: Box): { w: number; h: number } | null {
@@ -522,8 +534,16 @@ function findIssues(doc: Doc, ctx: CheckContext): Found[] {
   // リンクの行き先。人が押すまで気づけないので、ここで知らせる
   if (ctx.boardExists) {
     for (const el of doc.elements) {
-      for (const ref of boardRefs(el)) {
+      for (const ref of linkRefs(el, isBoardRef)) {
         if (!ctx.boardExists(ref)) issues.push({ kind: "dead-link", ids: [el.id], message: `${el.id} のリンクの行き先のボードが無い: ${ref}。パスを直すか、xwb open でボードを作る` });
+      }
+    }
+  }
+  if (ctx.fileLink) {
+    for (const el of doc.elements) {
+      for (const ref of linkRefs(el, isFileRef)) {
+        const why = FILE_LINK_PROBLEM[ctx.fileLink(ref)];
+        if (why !== null) issues.push({ kind: "dead-link", ids: [el.id], message: `${el.id} のリンクの行き先${why}: ${ref}` });
       }
     }
   }

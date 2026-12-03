@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { bareUrls, isBoardRef, parseInline, resolveBoardRef, parseRich, plainText, toggleMarkup, type MarkupKind } from "../src/shared/rich.ts";
+import { bareUrls, isBoardRef, isFileRef, parseInline, resolveRef, parseRich, plainText, toggleMarkup, type MarkupKind } from "../src/shared/rich.ts";
 
 describe("行の中の装飾を読む", () => {
   test.each([
@@ -16,7 +16,8 @@ describe("行の中の装飾を読む", () => {
     ["HTML は、文字のまま", "<b>太字</b>", [{ kind: "text", text: "<b>太字</b>" }]],
     ["ほかのボードへのリンク", "詳細は[案件](anken.board.json)", [{ kind: "text", text: "詳細は" }, { kind: "link", text: "案件", href: "anken.board.json" }]],
     ["上のフォルダのボードへのリンク", "[経営](../keiei/keiei.board.json)", [{ kind: "link", text: "経営", href: "../keiei/keiei.board.json" }]],
-    ["ボードでないファイルへの相対パスは、文字のまま", "[メモ](memo.md)", [{ kind: "text", text: "[メモ](memo.md)" }]],
+    ["ローカルのファイルへのリンク", "[移管のまとめ](../notes/a.html)", [{ kind: "link", text: "移管のまとめ", href: "../notes/a.html" }]],
+    ["資料の形でないファイルへの相対パスは、文字のまま", "[図](memo.png)", [{ kind: "text", text: "[図](memo.png)" }]],
     ["絶対パスのボードは、文字のまま", "[x](/tmp/a.board.json)", [{ kind: "text", text: "[x](/tmp/a.board.json)" }]],
   ])("%s", (_name, line, expected) => {
     expect<unknown>(parseInline(line)).toEqual(expected);
@@ -40,6 +41,29 @@ describe("リンクの行き先が、ほかのボードか", () => {
   });
 });
 
+describe("リンクの行き先が、ローカルのファイルか", () => {
+  test.each([
+    ["同じフォルダの Markdown", "a.md", true],
+    ["上のフォルダの HTML", "../notes/a.html", true],
+    ["./ で始まる htm", "./sub/a.htm", true],
+    ["PDF", "a.pdf", true],
+    ["テキスト", "a.txt", true],
+    ["拡張子が大文字なら断る", "a.MD", false],
+    ["資料の形でない拡張子は断る", "a.png", false],
+    ["ボードは、ボードへのリンク", "a.board.json", false],
+    ["絶対パスは断る", "/m/a.md", false],
+    ["URL は断る", "https://x/a.md", false],
+    ["空白を含むパスは断る", "a b.md", false],
+    [") を含むパスは断る", "a).md", false],
+    ["\\ を含むパスは断る", "a\\b.md", false],
+    [": を含むパスは断る", "c:a.md", false],
+    ["拡張子の後ろに続きがあれば断る", "a.md.exe", false],
+    ["名前が空なら断る", ".md", false],
+  ])("%s", (_name, ref, expected) => {
+    expect(isFileRef(ref)).toBe(expected);
+  });
+});
+
 describe("ボードへのリンクの行き先を、絶対パスにする", () => {
   test.each([
     ["同じフォルダ", "anken.board.json", "/m/keiei/anken.board.json"],
@@ -48,7 +72,7 @@ describe("ボードへのリンクの行き先を、絶対パスにする", () =
     ["./ で始まる", "./anken.board.json", "/m/keiei/anken.board.json"],
     ["ルートより上へは出ない", "../../../c.board.json", "/c.board.json"],
   ])("%s", (_name, ref, expected) => {
-    expect(resolveBoardRef("/m/keiei/keiei.board.json", ref)).toBe(expected);
+    expect(resolveRef("/m/keiei/keiei.board.json", ref)).toBe(expected);
   });
 });
 
