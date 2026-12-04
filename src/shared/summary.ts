@@ -1,6 +1,6 @@
 // まとめの帯（summary）。付箋の状態から、決定事項・宿題・未決などの一覧を集める。
 // 集める決まりは、ここの 1 か所にある。画面の描画、帯の高さ（model.ts の settleSummaries）、xwb summary、xwb ls、検査が、ここを通る。
-// 帯の条件は、状態・発言者（who）・tag の組（model.ts の SummaryFilter）。
+// 帯の条件は、状態・発言者（who）・tag の組と、tag ごとの列に分けるか（by。model.ts の SummaryFilter）。
 import { STATUS_LABEL, boxOf, membersOf, parseShow, statusBadge, type El, type NoteStatus, type SummaryFilter } from "./model.ts";
 import { parseRich } from "./rich.ts";
 
@@ -105,10 +105,13 @@ export function collect(els: readonly El[]): Row[] {
  * 条件に当てはまる行。who と tag は、前後の空白を除いて比べる。
  * status を書かない条件（who か tag だけで集める帯）は、状態の無い付箋も選ぶ。
  * WHY: tag を自由に付けて、その tag でまとめる使い方。状態を付けていない「リスク」の付箋も、リスクの帯に出したい
+ * by だけの条件（{ by: "tag" }）は、tag のある付箋だけを選ぶ。
+ * WHY: 絞る項目が無いので、tag の無い付箋と図形（フローチャートの箱など）が、全部「札なし」の列に並んでしまう
  */
 export function rowsFor(rows: readonly Row[], filter: SummaryFilter): Row[] {
   const same = (a: string | undefined, b: string | undefined): boolean => b === undefined || (a !== undefined && a.trim() === b.trim());
-  return rows.filter((r) => (filter.status === undefined || r.status === filter.status) && same(r.who, filter.who) && same(r.tag, filter.tag));
+  const byOnly = filter.by === "tag" && filter.status === undefined && filter.who === undefined;
+  return rows.filter((r) => (filter.status === undefined || r.status === filter.status) && same(r.who, filter.who) && same(r.tag, filter.tag) && (!byOnly || filled(r.tag) !== undefined));
 }
 
 /** 帯の条件。帯でない要素か、条件が読めなければ null */
@@ -116,6 +119,44 @@ export function filterOf(el: El): SummaryFilter | null {
   if (el.type !== "summary" || el.show === undefined) return null;
   const r = parseShow(el.show);
   return r.ok ? r.value : null;
+}
+
+/** tag ごとの列。tag は前後の空白を除いた値で、tag の無い付箋の列は null */
+export interface BandColumn {
+  tag: string | null;
+  rows: Row[];
+}
+
+/**
+ * 行を tag ごとの列に分ける（show の by: "tag"）。1 つの行は、ちょうど 1 つの列に入る。
+ * 列は、その tag の行が最初に出た順（行の順）に並べ、tag の無い行の列はいちばん後ろ。
+ * WHY 最初に出た順: 行の順はボードの上の位置の順（collect）なので、議題の順に列が並ぶ
+ */
+export function columnsOf(rows: readonly Row[]): BandColumn[] {
+  const cols = new Map<string, Row[]>();
+  const none: Row[] = [];
+  for (const r of rows) {
+    const tag = filled(r.tag);
+    if (tag === undefined) none.push(r);
+    else cols.set(tag, [...(cols.get(tag) ?? []), r]);
+  }
+  const out: BandColumn[] = [...cols].map(([tag, rs]) => ({ tag, rows: rs }));
+  return none.length > 0 ? [...out, { tag: null, rows: none }] : out;
+}
+
+/**
+ * まとめの帯の高さに数える行の数（model.ts の summaryHeight に渡す）。ふつうの帯は、集めた行の数。
+ * tag ごとの列に分ける帯は、列の見出しの 1 行と、いちばん行の多い列の行の数。当たる行が無ければ 0（「無し」の 1 行）
+ */
+export function bandSlots(rows: readonly Row[], el: El): number {
+  const filter = filterOf(el);
+  return filter ? slotsFor(rowsFor(rows, filter), filter) : 0;
+}
+
+/** 条件で選び終えた行（rowsFor の結果）から、高さに数える行の数（bandSlots の中身） */
+export function slotsFor(found: readonly Row[], filter: SummaryFilter): number {
+  if (filter.by !== "tag" || found.length === 0) return found.length;
+  return 1 + Math.max(...columnsOf(found).map((c) => c.rows.length));
 }
 
 /** 帯の要素が集める行。帯でない要素には、空の並びを返す */
@@ -129,12 +170,12 @@ export function itemsOf(rows: readonly Row[], el: El): Row[] {
  * ほかは、条件を、状態、発言者、tag の順に「・」でつないだ文字（「宿題・設楽」「リスク」）
  */
 export function filterTitle(filter: SummaryFilter): string {
-  return [filter.status === undefined ? undefined : STATUS_LABEL[filter.status], filter.who?.trim(), filter.tag?.trim()].filter((s) => s !== undefined).join("・");
+  return [filter.status === undefined ? undefined : STATUS_LABEL[filter.status], filter.who?.trim(), filter.tag?.trim(), filter.by === "tag" ? "札ごと" : undefined].filter((s) => s !== undefined).join("・");
 }
 
 /** 条件を比べるための文字。状態の名前で書いた show と、{ status } だけの組は、同じ文字になる */
 export function filterKey(filter: SummaryFilter): string {
-  return JSON.stringify([filter.status ?? null, filter.who?.trim() ?? null, filter.tag?.trim() ?? null]);
+  return JSON.stringify([filter.status ?? null, filter.who?.trim() ?? null, filter.tag?.trim() ?? null, filter.by ?? null]);
 }
 
 /** ボードの付箋を、状態ごとに集める（xwb summary の前からの形）。並ぶ順は collect と同じ */
@@ -144,12 +185,24 @@ export function summarize(els: readonly El[]): Summary {
   return out;
 }
 
-/** xwb summary が返す、ボードにある帯ごとの一覧。帯の id、条件、題名（書かなければ既定の題名）、行（状態のある付箋は状態つき） */
-export function bandsOf(els: readonly El[]): { id: string; show: SummaryFilter; title: string; items: (SummaryItem & { status?: NoteStatus })[] }[] {
+/**
+ * xwb summary が返す、ボードにある帯ごとの一覧。帯の id、条件、題名（書かなければ既定の題名）、行（状態のある付箋は状態つき、tag のある付箋は tag つき）。
+ * tag ごとの列に分ける帯は、列（columns。tag と、その列の行の id）も付ける
+ */
+export function bandsOf(els: readonly El[]): {
+  id: string;
+  show: SummaryFilter;
+  title: string;
+  items: (SummaryItem & { status?: NoteStatus; tag?: string })[];
+  columns?: { tag: string | null; ids: string[] }[];
+}[] {
   const rows = collect(els);
   return els.flatMap((el) => {
     const filter = filterOf(el);
     if (!filter) return [];
-    return [{ id: el.id, show: filter, title: el.title?.trim() || filterTitle(filter), items: rowsFor(rows, filter).map((r) => ({ ...r.item, ...(r.status === undefined ? {} : { status: r.status }) })) }];
+    const found = rowsFor(rows, filter);
+    const items = found.map((r) => ({ ...r.item, ...(r.status === undefined ? {} : { status: r.status }), ...(r.tag === undefined ? {} : { tag: r.tag }) }));
+    const columns = filter.by === "tag" ? { columns: columnsOf(found).map((c) => ({ tag: c.tag, ids: c.rows.map((r) => r.item.id) })) } : {};
+    return [{ id: el.id, show: filter, title: el.title?.trim() || filterTitle(filter), items, ...columns }];
   });
 }

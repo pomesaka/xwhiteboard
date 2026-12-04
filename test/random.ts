@@ -1,7 +1,7 @@
 // 乱数で、ボードと操作を作る。テスト（fuzz.test.ts）だけが使う。種が同じなら、同じ並びになる。
 import { applyOps, boxOf, emptyDoc, isRecord, isSolid, membersOf, PAD, sectionTop, summaryHeight, type Box, type Doc, type El, type Point } from "../src/shared/model.ts";
 import { fitSections, planAlign, planRebuild } from "../src/shared/format.ts";
-import { collect, itemsOf } from "../src/shared/summary.ts";
+import { bandSlots, collect, itemsOf } from "../src/shared/summary.ts";
 import { add, drag, resize, rm, setOps, type Gesture, type Op } from "./screen.ts";
 
 export type Rng = () => number;
@@ -28,13 +28,14 @@ const int = (r: Rng, lo: number, hi: number, step = 1): number => lo + Math.floo
 const STATUSES = ["decided", "open", "todo", "carried", "priority"] as const;
 const WHO = ["設楽", "高坂", " 設楽 "] as const;
 const TAGS = ["リスク", "懸念", "ﾘｽｸ"] as const;
-/** まとめの帯の条件。半分は状態の名前、残りは状態・発言者・tag の組（1〜3 項目） */
+/** まとめの帯の条件。半分は状態の名前、残りは状態・発言者・tag の組（1〜3 項目）。組の 3 割は、tag の代わりに by: "tag"（tag ごとの列） */
 function show(r: Rng): unknown {
   if (r() < 0.5) return pick(r, STATUSES);
   const out: Record<string, string> = {};
   if (r() < 0.5) out.status = pick(r, STATUSES);
   if (r() < 0.5) out.who = pick(r, WHO);
-  if (r() < 0.5 || Object.keys(out).length === 0) out.tag = pick(r, TAGS);
+  if (r() < 0.3) out.by = "tag";
+  else if (r() < 0.5 || Object.keys(out).length === 0) out.tag = pick(r, TAGS);
   return out;
 }
 /** 付箋の発言者と tag。帯の条件が who と tag で集める */
@@ -332,7 +333,7 @@ export function violations(base: Doc, ops: readonly Op[]): string[] {
   }
   // まとめの帯の高さは、集めた行の数からの高さ
   const rows = collect(doc.elements);
-  if (doc.elements.some((e) => e.type === "summary" && e.h !== summaryHeight(itemsOf(rows, e).length))) out.add("帯の高さが、行の数と合わない");
+  if (doc.elements.some((e) => e.type === "summary" && e.h !== summaryHeight(bandSlots(rows, e)))) out.add("帯の高さが、行の数と合わない");
   // 操作が触れていない外の要素が、操作が触れていない cols のセクションの中身になっていない
   // restore（元に戻す）は、中に書いた要素とセクションに触れる
   const inside = (o: Op): unknown[] => [o.id, ...[o.set, o.add].flatMap((xs) => (Array.isArray(xs) ? xs.map((x) => (isRecord(x) ? x.id : undefined)) : [])), ...(isRecord(o.members) ? Object.keys(o.members) : [])];

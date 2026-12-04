@@ -3,7 +3,7 @@
 import { GANTT_STATUS, GANTT_UNITS, ganttLayout, parseDay, type GanttBar, type GanttMark, type GanttSegment, type GanttUnit } from "./gantt.ts";
 import { FILE_LINK_EXT, isBoardRef, isFileRef, plainText } from "./rich.ts";
 import { formatOp } from "./format.ts";
-import { collect, itemsOf, rowsFor } from "./summary.ts";
+import { bandSlots, collect, columnsOf, rowsFor, slotsFor } from "./summary.ts";
 import { expandTemplate } from "./template.ts";
 import { SIDES, type Side } from "./route.ts";
 
@@ -30,8 +30,10 @@ export interface SummaryFilter {
   status?: NoteStatus;
   who?: string;
   tag?: string;
+  /** 当たる付箋を、tag ごとの列に分けて並べる（summary.ts の columnsOf）。tag と一緒には書けない */
+  by?: "tag";
 }
-const FILTER_KEYS = ["status", "who", "tag"] as const;
+const FILTER_KEYS = ["status", "who", "tag", "by"] as const;
 
 /**
  * まとめの帯の show を読む。状態の名前（"decided"）は { status: "decided" } と同じ。
@@ -39,11 +41,13 @@ const FILTER_KEYS = ["status", "who", "tag"] as const;
  */
 export function parseShow(v: unknown): Res<SummaryFilter> {
   if (isOneOf(NOTE_STATUS, v)) return ok({ status: v });
-  if (!isRecord(v)) return fail(`show は、状態の名前（${NOTE_STATUS.join(" | ")}）か、{ status・who・tag } の組`);
+  if (!isRecord(v)) return fail(`show は、状態の名前（${NOTE_STATUS.join(" | ")}）か、{ status・who・tag・by } の組`);
   const keys = Object.keys(v);
   const unknown = keys.find((k) => !FILTER_KEYS.some((f) => f === k));
-  if (unknown !== undefined) return fail(`show に ${unknown} は書けない。書けるのは status・who・tag`);
-  if (keys.length === 0) return fail("show の組に、status・who・tag のどれも書いていない。1 つ以上書く");
+  if (unknown !== undefined) return fail(`show に ${unknown} は書けない。書けるのは status・who・tag・by`);
+  if (keys.length === 0) return fail("show の組に、status・who・tag・by のどれも書いていない。1 つ以上書く");
+  if (v.by !== undefined && v.by !== "tag") return fail('show の by に書けるのは "tag" だけ（tag ごとの列に分ける）');
+  if (v.by !== undefined && v.tag !== undefined) return fail('show に by: "tag" と tag は一緒に書けない。1 つの tag に絞るなら tag、tag ごとに列を分けるなら by: "tag" を書く');
   const out: SummaryFilter = {};
   if (v.status !== undefined) {
     if (!isOneOf(NOTE_STATUS, v.status)) return fail(`show の status は ${NOTE_STATUS.join(" | ")} のどれか`);
@@ -55,6 +59,7 @@ export function parseShow(v: unknown): Res<SummaryFilter> {
     if (typeof s !== "string" || s.trim() === "") return fail(`show の ${k} は、空でない文字列`);
     out[k] = s;
   }
+  if (v.by === "tag") out.by = "tag";
   return ok(out);
 }
 export const STATUS_LABEL: Record<NoteStatus, string> = { decided: "決定", open: "未決", todo: "宿題", carried: "持ち越し", priority: "優先" };
@@ -257,8 +262,15 @@ export const SUMMARY_ROW_H = 38;
 export const SUMMARY_PAD_BOTTOM = 12;
 export const SUMMARY_W = 480;
 export const SUMMARY_MIN_W = 240;
+/** tag ごとの列に分ける帯（show の by: "tag"）の、w を書かなかったときの 1 列の幅 */
+export const SUMMARY_COL_W = 240;
 
-/** 行の数から決まる、まとめの帯の高さ。0 行のときは「無し」の 1 行を出すので、1 行と同じ */
+/** w を書かなかった帯の幅。tag ごとの列に分ける帯は、列の数から（1 列 SUMMARY_COL_W）。ふつうの帯は既定の幅 */
+export function summaryWidth(columns: number | null): number {
+  return columns === null ? SUMMARY_W : Math.max(SUMMARY_W, columns * SUMMARY_COL_W);
+}
+
+/** 行の数（summary.ts の bandSlots）から決まる、まとめの帯の高さ。0 行のときは「無し」の 1 行を出すので、1 行と同じ */
 export function summaryHeight(rows: number): number {
   return SUMMARY_HEAD_H + Math.max(1, rows) * SUMMARY_ROW_H + SUMMARY_PAD_BOTTOM;
 }
@@ -1208,7 +1220,7 @@ function settleSummaries(els: readonly El[]): { els: El[]; changed: string[] } {
   for (const { id } of els.filter((e) => e.type === "summary")) {
     // 先に見た帯が、この帯を動かしていることがあるので、今の形を読み直す
     const band = work[index.get(id) ?? -1];
-    const h = band ? summaryHeight(itemsOf(rows, band).length) : 0;
+    const h = band ? summaryHeight(bandSlots(rows, band)) : 0;
     if (!band || band.h === h) continue;
     // 高さの無い帯（前の版で書いた帯）は、高さを書くだけで、下は動かさない。
     // WHY: 前の版は高さを書かなかったので、書かれていた配置は、今の行の数の高さに合わせて置かれている（帯の下を、行のぶん空けてある）
@@ -1512,12 +1524,14 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
           raw.h ??= def.h;
         }
         if (type === "summary") {
-          raw.w ??= SUMMARY_W;
           // まとめの帯の高さは、集めた行の数から決まる。書かれた h は使わず、今の行の数からの高さにする。
           // WHY: 書かれた h を変わる前の高さと読むと、まとまりの最後に、下にあるものを、行の数と関係ない量だけ動かす。
           // 足す時点で高さを入れるのは、場所を書かない add と above が、本当の大きさで場所を決めるため
           const show = parseShow(raw.show);
-          raw.h = summaryHeight(show.ok ? rowsFor(collect(doc.elements), show.value).length : 0);
+          const found = show.ok ? rowsFor(collect(doc.elements), show.value) : [];
+          // tag ごとの列に分ける帯の幅は、足す時点の列の数から決める。後で列が増えても変えない（隣の帯を押しのけないため）
+          raw.w ??= summaryWidth(show.ok && show.value.by === "tag" ? columnsOf(found).length : null);
+          raw.h = summaryHeight(show.ok ? slotsFor(found, show.value) : 0);
           if (op.in !== undefined) return fail(`${at}: まとめの帯（summary）は、in でセクションに足せない。セクションの外に置く（x・y を書くか、何も書かずに全体の右へ置く）`);
         }
         let grown: El | null = null;
@@ -1845,7 +1859,7 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
         /** 帯の id ごとの、高さを合わせる前の高さ。伸びた帯だけ */
         const grown = new Map<string, number>();
         for (const band of doc.elements.filter((e) => e.type === "summary")) {
-          const h = summaryHeight(itemsOf(rows, band).length);
+          const h = summaryHeight(bandSlots(rows, band));
           if (band.h === h) continue;
           if (band.h !== undefined && h > band.h) grown.set(band.id, band.h);
           replace({ ...band, h });

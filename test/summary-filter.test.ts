@@ -60,8 +60,8 @@ describe("帯の条件で集める付箋", () => {
 
 describe("帯の条件の書き間違いは、理由を付けて断る", () => {
   test.each<[string, unknown, string]>([
-    ["項目が 1 つも無い", {}, "show の組に、status・who・tag のどれも書いていない"],
-    ["知らない項目", { status: "todo", color: "blue" }, "show に color は書けない。書けるのは status・who・tag"],
+    ["項目が 1 つも無い", {}, "show の組に、status・who・tag・by のどれも書いていない"],
+    ["知らない項目", { status: "todo", color: "blue" }, "show に color は書けない。書けるのは status・who・tag・by"],
     ["知らない状態", { status: "done" }, "show の status は decided | open | todo | carried | priority のどれか"],
     ["空の who", { who: "" }, "show の who は、空でない文字列"],
     ["空白だけの tag", { tag: "  " }, "show の tag は、空でない文字列"],

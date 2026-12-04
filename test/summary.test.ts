@@ -20,7 +20,7 @@ const ids = (doc: Doc, show: "decided" | "open" | "todo" | "carried" | "priority
 describe("まとめの帯（summary）の形", () => {
   test.each([
     ["show が無い", { id: "sum", type: "summary", x: 0, y: 0 }, "summary には show が要る"],
-    ["知らない状態", band({ show: "done" }), "show は、状態の名前（decided | open | todo | carried | priority）か、{ status・who・tag } の組"],
+    ["知らない状態", band({ show: "done" }), "show は、状態の名前（decided | open | todo | carried | priority）か、{ status・who・tag・by } の組"],
     ["状態を 2 つ書いた", band({ show: ["decided", "open"] }), "show は"],
     ["text を書いた", band({ text: "x" }), "summary に text は無い"],
     ["cols を書いた", band({ cols: 2 }), "summary に cols は無い"],

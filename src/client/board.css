@@ -1136,3 +1136,38 @@ body.export #stage {
 .el.sel > .fold.open {
   opacity: 1;
 }
+
+/* tag ごとの列に分ける帯（show の by: "tag"）。列は帯の幅を等分する。列の見出しは 1 行の高さ（38）で、見積もり（summary.ts の bandSlots）は見出しを 1 行に数える */
+.summary .scols {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+  min-height: 0;
+}
+.summary .scol {
+  min-width: 0;
+  border-left: 1px solid var(--board-line-soft);
+}
+.summary .scol:first-child {
+  border-left: 0;
+}
+.summary .scolhead {
+  height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px;
+  border-top: 1px solid var(--board-line-soft);
+}
+.summary .stag {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--board-text-summary-meta);
+  font-weight: 700;
+  color: var(--note-blue-ink);
+}
+.summary .stag.none {
+  color: var(--board-text-faint);
+}

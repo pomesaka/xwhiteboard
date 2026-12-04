@@ -1,10 +1,10 @@
 // ボードの見た目の問題を、描かずに測る。エージェントが、スクショを見なくても崩れに気づけるようにする。
 // 文字と表の大きさは見積もり（model.ts の sizeOf）なので、画面で測った値とは数 px ずれる。
-import { sectionTop, CARRIABLE, FONT, NOTE_SUB_FONT, NOTE_STATUS, NOTE_TITLE_FONT, PAD, STATUS_LABEL, TITLE_H, isOverdue, membersOf, ridersOf, metaParts, statusBadge, boxOf, colWidth, isSolid, textWidth, type Box, type Doc, type El, type MetaPart, type Point, type ShapeKind } from "./model.ts";
+import { sectionTop, CARRIABLE, FONT, NOTE_SUB_FONT, NOTE_STATUS, NOTE_TITLE_FONT, PAD, STATUS_LABEL, TITLE_H, isOverdue, membersOf, ridersOf, metaParts, statusBadge, boxOf, colWidth, summaryWidth, SUMMARY_W, isSolid, textWidth, type Box, type Doc, type El, type MetaPart, type Point, type ShapeKind } from "./model.ts";
 import { FILL, HIGHLIGHT, PAPER, TABLE_CELL, TABLE_HEAD, colorDistance } from "./colors.ts";
 import { ganttLayout } from "./gantt.ts";
 import type { Color } from "./model.ts";
-import { collect, filterKey, filterOf, filterTitle, rowsFor } from "./summary.ts";
+import { collect, columnsOf, filterKey, filterOf, filterTitle, rowsFor } from "./summary.ts";
 import type { FileLinkState } from "./file-link.ts";
 import { bareUrls, isBoardRef, isFileRef, parseRich, plainText, type MarkColor } from "./rich.ts";
 import { LABEL_FONT, LABEL_LIFT, arrowPath, labelSpot } from "./route.ts";
@@ -63,6 +63,10 @@ export type IssueKind =
   | "empty-summary"
   /** まとめの帯が、セクションの中にある */
   | "summary-in-section"
+  /** tag ごとの列に分ける帯で、大文字と小文字・全角と半角・空白だけが違う tag が、別の列に分かれている */
+  | "split-tag"
+  /** tag ごとの列に分ける帯の、1 列の幅が狭い */
+  | "narrow-summary-column"
   /** 未解決のコメントの on が、ボードに無い要素を指している */
   | "dead-comment-target";
 
@@ -97,6 +101,10 @@ export const LEVEL: Record<IssueKind, IssueLevel> = {
   // 見えない枠が場所を取り、format で 1 つのまとまりとして動く。画面では気づけないが、見た目は崩れていない
   "empty-frame": "style",
   "summary-in-section": "break",
+  // 同じ分類のつもりの付箋が、2 つの列に分かれて見える
+  "split-tag": "break",
+  // 行は「…」で切れるだけで、崩れてはいない
+  "narrow-summary-column": "style",
   // 書いた条件が、意図した付箋を集めていない
   "empty-summary": "break",
   // ピンが要素に付いて動かず、Claude に届く中身から、指していた要素が抜ける
@@ -130,6 +138,8 @@ interface Found {
 
 /** これより小さい重なりは、見積もりの誤差として数えない */
 const TOLERANCE = 4;
+/** tag ごとの列に分ける帯で、1 列に要る幅。これより狭いと、行の見出しが数文字で切れる */
+const MIN_SUMMARY_COL = 200;
 /** セクションの端からこれより近い中身は、詰まっているとみなす */
 const MIN_MARGIN = 10;
 /** 図形の文字は、これより小さくなったら読みにくい。これ未満にはしない（画面の fitText と同じ下限） */
@@ -417,16 +427,18 @@ function checkRepeats(doc: Doc): Found[] {
   return issues;
 }
 
+/** 大文字と小文字、全角と半角、空白だけが違う値を、同じ文字にする */
+const foldValue = (s: string): string => s.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
+
 /**
  * 付箋と図形の who か tag のうち、want と、大文字と小文字、全角と半角、空白だけが違う値（前後の空白を除いて同じ値は除く）。
  * WHY 見分けをこの範囲にとどめる: 似た語（「リスク」と「リスク管理」）まで拾うと、別の分類を綴りの違いと言うことになる
  */
 function similarValues(els: readonly El[], key: "who" | "tag", want: string): string[] {
-  const fold = (s: string): string => s.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
   const out = new Set<string>();
   for (const el of els) {
     const v = el.type === "shape" ? el[key] : undefined;
-    if (v !== undefined && v.trim() !== want.trim() && fold(v) === fold(want)) out.add(v);
+    if (v !== undefined && v.trim() !== want.trim() && foldValue(v) === foldValue(want)) out.add(v);
   }
   return [...out];
 }
@@ -450,7 +462,9 @@ function summaryIssues(doc: Doc): Found[] {
   const rows = collect(doc.elements);
   for (const el of doc.elements) {
     const filter = filterOf(el);
-    if (!filter || (filter.who === undefined && filter.tag === undefined) || rowsFor(rows, filter).length > 0) continue;
+    // by だけの帯も見る。tag のある付箋だけを集めるので、tag の付け忘れで 0 件になる
+    const byOnly = filter?.by === "tag" && filter.status === undefined;
+    if (!filter || (filter.who === undefined && filter.tag === undefined && !byOnly) || rowsFor(rows, filter).length > 0) continue;
     const hints = (["who", "tag"] as const).flatMap((k) => {
       const want = filter[k];
       if (want === undefined) return [];
@@ -460,8 +474,24 @@ function summaryIssues(doc: Doc): Found[] {
     issues.push({
       kind: "empty-summary",
       ids: [el.id],
-      message: `まとめの帯 ${el.id} の条件（${filterTitle(filter)}）に当たる付箋が 1 枚も無い。${hints.length > 0 ? `${hints.join("。")}。付箋の値を条件にそろえるか、帯の show を直す` : "付箋の who か tag を、条件と同じ文字で書く"}`,
+      message: `まとめの帯 ${el.id} の条件（${filterTitle(filter)}）に当たる付箋が 1 枚も無い。${hints.length > 0 ? `${hints.join("。")}。付箋の値を条件にそろえるか、帯の show を直す` : byOnly && filter.who === undefined ? "tag を付けた付箋が無い。分けたい付箋に tag を書く" : "付箋の who か tag を、条件と同じ文字で書く"}`,
     });
+  }
+  // tag ごとの列に分ける帯の、綴りだけが違う列と、狭い列
+  for (const el of doc.elements) {
+    const filter = filterOf(el);
+    if (filter?.by !== "tag") continue;
+    const cols = columnsOf(rowsFor(rows, filter));
+    const groups = new Map<string, string[]>();
+    for (const c of cols) if (c.tag !== null) groups.set(foldValue(c.tag), [...(groups.get(foldValue(c.tag)) ?? []), c.tag]);
+    for (const tags of groups.values()) {
+      if (tags.length < 2) continue;
+      issues.push({ kind: "split-tag", ids: [el.id], message: `まとめの帯 ${el.id} で、tag ${tags.map((t) => `「${t}」`).join("・")} が別の列に分かれている。同じ分類なら、付箋の tag を 1 つの書き方にそろえる` });
+    }
+    const w = boxOf(el)?.w ?? SUMMARY_W;
+    if (cols.length >= 2 && w / cols.length < MIN_SUMMARY_COL) {
+      issues.push({ kind: "narrow-summary-column", ids: [el.id], message: `まとめの帯 ${el.id} の 1 列の幅が ${Math.floor(w / cols.length)}（${cols.length} 列）で、行の文字が切れる。帯の w を ${summaryWidth(cols.length)} 以上にするか、show に status や who を足して列を減らす` });
+    }
   }
   for (const c of doc.elements) {
     if (c.type !== "container") continue;

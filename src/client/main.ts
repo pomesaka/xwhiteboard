@@ -5,11 +5,11 @@ import { fileUrlPath, repoRel } from "../shared/file-link.ts";
 import { MARK_COLORS, isBoardRef, isFileRef, parseRich, resolveRef, toggleMarkup, type Inline, type MarkupKind } from "../shared/rich.ts";
 import { svgSrc } from "./sketch.ts";
 import { GANTT_GROUP_H, GANTT_GROUP_ROW_H, segmentsOf, GANTT_MARK_H, GANTT_PAD, GANTT_ROW_H, GANTT_SCALE_H, GANTT_UNITS, dragBar, formatDay, ganttLayout, parseDay, type GanttBar } from "../shared/gantt.ts";
-import type { EndMark, ShapeKind } from "../shared/model.ts";
+import type { EndMark, ShapeKind, SummaryFilter } from "../shared/model.ts";
 import { restoreOp, withGeometry } from "../shared/restore.ts";
 import { focusLabel, keptOnFocus } from "../shared/focus.ts";
 import { foldSig, foldView, liveFolds, treeIndex, treeParents, type FoldView } from "../shared/fold.ts";
-import { collect, filterOf, filterTitle, itemsOf, type Row } from "../shared/summary.ts";
+import { collect, columnsOf, filterOf, filterTitle, itemsOf, type Row } from "../shared/summary.ts";
 
 const SVG_NS ="http://www.w3.org/2000/svg";
 const params = new URLSearchParams(location.search);
@@ -683,24 +683,47 @@ function renderSummary(el: El, n: HTMLElement): void {
   const head = div("shead");
   head.append(div(`stitle st-${filter?.status ?? "any"}`, el.title?.trim() || (filter ? filterTitle(filter) : "")), div("scount", `${rows.length} 件`));
   n.append(head);
-  if (rows.length === 0) n.append(div("srow none", "無し"));
-  const today = localDay(new Date());
-  for (const { item, status } of rows) {
-    const row = div("srow");
-    row.dataset.target = item.id;
-    row.title = item.label;
-    if (filter && filter.status === undefined && status !== undefined) row.append(div(`sst st-${status}`, STATUS_LABEL[status]));
-    row.append(div("slabel", item.label));
-    if (item.section?.title !== undefined) row.append(div("ssection", item.section.title));
-    const source = els.get(item.id);
-    const due = source ? dueLabel(source) : null;
-    // 書き出しの画面では、期限切れの色を付けない（付箋の札と同じ決まり）
-    // 持ち越しの日付。状態の札は行に出さないので、ここに出す
-    if (item.carriedFrom !== undefined) row.append(div("scarried", `${shortDay(item.carriedFrom)}から`));
-    if (source && due) row.append(div(!exporting && isOverdue(source, today) ? "sdue overdue" : "sdue", due));
-    if (item.who !== undefined) row.append(div("swho", item.who));
-    n.append(row);
+  if (rows.length === 0) {
+    n.append(div("srow none", "無し"));
+    return;
   }
+  // 今日の日付は 1 回だけ求める（1 枚の帯の中で、期限切れの判定をそろえる）
+  const today = localDay(new Date());
+  if (filter?.by !== "tag") {
+    for (const r of rows) n.append(summaryRow(r, filter, today));
+    return;
+  }
+  // tag ごとの列。列の見出しは、tag と件数。高さは、いちばん行の多い列で決まる（summary.ts の bandSlots）
+  const grid = div("scols");
+  const cols = columnsOf(rows);
+  grid.style.setProperty("--cols", String(cols.length));
+  for (const c of cols) {
+    const col = div("scol");
+    const ch = div("scolhead");
+    ch.append(div(c.tag === null ? "stag none" : "stag", c.tag ?? "札なし"), div("scount", `${c.rows.length}`));
+    col.append(ch);
+    for (const r of c.rows) col.append(summaryRow(r, filter, today));
+    grid.append(col);
+  }
+  n.append(grid);
+}
+
+/** 帯の 1 行。押すと、その付箋へ移る（data-target） */
+function summaryRow({ item, status }: Row, filter: SummaryFilter | null, today: string): HTMLElement {
+  const row = div("srow");
+  row.dataset.target = item.id;
+  row.title = item.label;
+  if (filter && filter.status === undefined && status !== undefined) row.append(div(`sst st-${status}`, STATUS_LABEL[status]));
+  row.append(div("slabel", item.label));
+  if (item.section?.title !== undefined) row.append(div("ssection", item.section.title));
+  const source = els.get(item.id);
+  const due = source ? dueLabel(source) : null;
+  // 持ち越しの日付。状態の札は行に出さないので、ここに出す
+  if (item.carriedFrom !== undefined) row.append(div("scarried", `${shortDay(item.carriedFrom)}から`));
+  // 書き出しの画面では、期限切れの色を付けない（付箋の札と同じ決まり）
+  if (source && due) row.append(div(!exporting && isOverdue(source, today) ? "sdue overdue" : "sdue", due));
+  if (item.who !== undefined) row.append(div("swho", item.who));
+  return row;
 }
 
 /** 要素が画面の真ん中に来るように移り、その要素を選ぶ。倍率は変えない */
