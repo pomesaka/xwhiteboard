@@ -1,7 +1,8 @@
 // まとめの帯（summary）。付箋の状態から、決定事項・宿題・未決などの一覧を集める。
 // 集める決まりは、ここの 1 か所にある。画面の描画、帯の高さ（model.ts の settleSummaries）、xwb summary、xwb ls、検査が、ここを通る。
-// 帯の条件は、状態・発言者（who）・tag の組と、tag ごとの列に分けるか（by。model.ts の SummaryFilter）。
+// 帯の条件は、状態・発言者（who）・tag の組と、tag ごとの列に分けるか（by）、期限の順に並べるか（sort。model.ts の SummaryFilter）。
 import { STATUS_LABEL, boxOf, membersOf, parseShow, statusBadge, type El, type NoteStatus, type SummaryFilter } from "./model.ts";
+import { parseDay } from "./gantt.ts";
 import { parseRich } from "./rich.ts";
 
 /** 帯の 1 行。1 枚の付箋 */
@@ -54,6 +55,8 @@ export interface Row {
   status?: NoteStatus;
   who?: string;
   tag?: string;
+  /** ボードの上の位置の順（collect の並び）で、何番目か。期限の順に並べ替えた後も、tag の列の並びはこれで決める（columnsOf） */
+  pos: number;
   item: SummaryItem;
 }
 
@@ -72,7 +75,7 @@ export function collect(els: readonly El[]): Row[] {
     const b = el ? boxOf(el) : null;
     return b ? [b.y, b.x] : [Infinity, Infinity];
   };
-  const found: { key: number[]; row: Row }[] = [];
+  const found: { key: number[]; row: Omit<Row, "pos"> }[] = [];
   for (const [index, el] of els.entries()) {
     if (el.type !== "shape") continue;
     const status = statusBadge(el)?.status;
@@ -98,11 +101,14 @@ export function collect(els: readonly El[]): Row[] {
   }
   const compare = (a: number[], b: number[]): number => a.map((v, i) => v - (b[i] ?? 0)).find((d) => d !== 0 && !Number.isNaN(d)) ?? 0;
   found.sort((a, b) => compare(a.key, b.key));
-  return found.map((f) => f.row);
+  return found.map((f, pos) => ({ ...f.row, pos }));
 }
 
+/** 期限を比べる日の数。YYYY-MM だけの期限は、その月の末日（ガントの期間と同じ読み方）。読めない期限は、期限の無い行と同じく後ろ */
+const dueDay = (due: string | undefined): number => (due === undefined ? Infinity : (parseDay(due, true) ?? Infinity));
+
 /**
- * 条件に当てはまる行。who と tag は、前後の空白を除いて比べる。
+ * 条件に当てはまる行。並びは collect の位置の順。sort: "due" の条件は、期限の早い順に並べ替える。期限の同じ行と、期限の無い行（後ろに回す）の中は、位置の順のまま。who と tag は、前後の空白を除いて比べる。
  * status を書かない条件（who か tag だけで集める帯）は、状態の無い付箋も選ぶ。
  * WHY: tag を自由に付けて、その tag でまとめる使い方。状態を付けていない「リスク」の付箋も、リスクの帯に出したい
  * by だけの条件（{ by: "tag" }）は、tag のある付箋だけを選ぶ。
@@ -111,7 +117,13 @@ export function collect(els: readonly El[]): Row[] {
 export function rowsFor(rows: readonly Row[], filter: SummaryFilter): Row[] {
   const same = (a: string | undefined, b: string | undefined): boolean => b === undefined || (a !== undefined && a.trim() === b.trim());
   const byOnly = filter.by === "tag" && filter.status === undefined && filter.who === undefined;
-  return rows.filter((r) => (filter.status === undefined || r.status === filter.status) && same(r.who, filter.who) && same(r.tag, filter.tag) && (!byOnly || filled(r.tag) !== undefined));
+  const found = rows.filter((r) => (filter.status === undefined || r.status === filter.status) && same(r.who, filter.who) && same(r.tag, filter.tag) && (!byOnly || filled(r.tag) !== undefined));
+  if (filter.sort !== "due") return found;
+  // Array.prototype.sort は安定なので、期限が同じなら位置の順が残る
+  return found.sort((a, b) => {
+    const p = dueDay(a.item.due), q = dueDay(b.item.due);
+    return p === q ? 0 : p < q ? -1 : 1;
+  });
 }
 
 /** 帯の条件。帯でない要素か、条件が読めなければ null */
@@ -129,8 +141,8 @@ export interface BandColumn {
 
 /**
  * 行を tag ごとの列に分ける（show の by: "tag"）。1 つの行は、ちょうど 1 つの列に入る。
- * 列は、その tag の行が最初に出た順（行の順）に並べ、tag の無い行の列はいちばん後ろ。
- * WHY 最初に出た順: 行の順はボードの上の位置の順（collect）なので、議題の順に列が並ぶ
+ * 列は、その tag の行のうち、ボードの上でいちばん先の行の位置の順（Row の pos）に並べ、tag の無い行の列はいちばん後ろ。列の中は、渡された行の順。
+ * WHY 位置の順: 議題の順に列が並ぶ。期限の順に並べた帯（sort: "due"）でも、期限を書き換えるたびに列が入れ替わらない
  */
 export function columnsOf(rows: readonly Row[]): BandColumn[] {
   const cols = new Map<string, Row[]>();
@@ -140,7 +152,8 @@ export function columnsOf(rows: readonly Row[]): BandColumn[] {
     if (tag === undefined) none.push(r);
     else cols.set(tag, [...(cols.get(tag) ?? []), r]);
   }
-  const out: BandColumn[] = [...cols].map(([tag, rs]) => ({ tag, rows: rs }));
+  const first = (rs: readonly Row[]): number => Math.min(...rs.map((r) => r.pos));
+  const out: BandColumn[] = [...cols].map(([tag, rs]) => ({ tag, rows: rs })).sort((a, b) => first(a.rows) - first(b.rows));
   return none.length > 0 ? [...out, { tag: null, rows: none }] : out;
 }
 
@@ -167,15 +180,15 @@ export function itemsOf(rows: readonly Row[], el: El): Row[] {
 
 /**
  * 帯の題名を書かなかったときの題名。状態だけの条件は、状態の名前（決定、宿題）。
- * ほかは、条件を、状態、発言者、tag の順に「・」でつないだ文字（「宿題・設楽」「リスク」）
+ * ほかは、条件を、状態、発言者、tag の順に「・」でつないだ文字（「宿題・設楽」「リスク」）。tag ごとの列は「札ごと」、期限の順は「期限順」を末尾に足す
  */
 export function filterTitle(filter: SummaryFilter): string {
-  return [filter.status === undefined ? undefined : STATUS_LABEL[filter.status], filter.who?.trim(), filter.tag?.trim(), filter.by === "tag" ? "札ごと" : undefined].filter((s) => s !== undefined).join("・");
+  return [filter.status === undefined ? undefined : STATUS_LABEL[filter.status], filter.who?.trim(), filter.tag?.trim(), filter.by === "tag" ? "札ごと" : undefined, filter.sort === "due" ? "期限順" : undefined].filter((s) => s !== undefined).join("・");
 }
 
 /** 条件を比べるための文字。状態の名前で書いた show と、{ status } だけの組は、同じ文字になる */
 export function filterKey(filter: SummaryFilter): string {
-  return JSON.stringify([filter.status ?? null, filter.who?.trim() ?? null, filter.tag?.trim() ?? null, filter.by ?? null]);
+  return JSON.stringify([filter.status ?? null, filter.who?.trim() ?? null, filter.tag?.trim() ?? null, filter.by ?? null, filter.sort ?? null]);
 }
 
 /** ボードの付箋を、状態ごとに集める（xwb summary の前からの形）。並ぶ順は collect と同じ */

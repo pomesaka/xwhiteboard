@@ -85,6 +85,7 @@ describe("帯の題名", () => {
     ["tag だけ", { tag: "リスク" }, "リスク"],
     ["3 つとも（状態、発言者、tag の順）", { tag: "リスク", who: "設楽", status: "open" }, "未決・設楽・リスク"],
     ["前後の空白は除く", { who: " 設楽 " }, "設楽"],
+    ["期限の順（末尾に「期限順」）", { status: "todo", sort: "due" }, "宿題・期限順"],
   ])("書かなかったときの既定: %s", (_name, show, expected) => {
     const r = parseShow(show);
     expect(r.ok ? filterTitle(r.value) : r.error).toBe(expected);
@@ -126,6 +127,7 @@ describe("条件の帯の検査", () => {
     ["状態の名前の show と { status } の組は、同じ条件", [...notes, add(band("todo")), add(band({ status: "todo" }, { id: "sum2", x: 600 }))], ["duplicate-summary:sum,sum2"]],
     ["前後の空白だけが違う条件も、同じ条件", [...notes, add(band({ who: "設楽" })), add(band({ who: " 設楽" }, { id: "sum2", x: 600 }))], ["duplicate-summary:sum,sum2"]],
     ["条件が違う帯", [...notes, add(band({ who: "設楽" })), add(band({ who: "設楽", status: "todo" }, { id: "sum2", x: 600 }))], []],
+    ["sort だけ違う帯は、別の帯（並べ方が違う）", [...notes, add(band({ status: "todo" })), add(band({ status: "todo", sort: "due" }, { id: "sum2", x: 600 }))], []],
   ])("%s", (_name, ops, expected) => {
     expect(kinds(ops)).toEqual(expected);
   });

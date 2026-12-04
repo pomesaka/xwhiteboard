@@ -33,8 +33,10 @@ export interface SummaryFilter {
   tag?: string;
   /** 当たる付箋を、tag ごとの列に分けて並べる（summary.ts の columnsOf）。tag と一緒には書けない */
   by?: "tag";
+  /** 行を期限（due）の早い順に並べる（summary.ts の rowsFor）。書かなければ、ボードの上の位置の順 */
+  sort?: "due";
 }
-const FILTER_KEYS = ["status", "who", "tag", "by"] as const;
+const FILTER_KEYS = ["status", "who", "tag", "by", "sort"] as const;
 
 /**
  * まとめの帯の show を読む。状態の名前（"decided"）は { status: "decided" } と同じ。
@@ -42,11 +44,11 @@ const FILTER_KEYS = ["status", "who", "tag", "by"] as const;
  */
 export function parseShow(v: unknown): Res<SummaryFilter> {
   if (isOneOf(NOTE_STATUS, v)) return ok({ status: v });
-  if (!isRecord(v)) return fail(`show は、状態の名前（${NOTE_STATUS.join(" | ")}）か、{ status・who・tag・by } の組`);
+  if (!isRecord(v)) return fail(`show は、状態の名前（${NOTE_STATUS.join(" | ")}）か、{ status・who・tag・by・sort } の組`);
   const keys = Object.keys(v);
   const unknown = keys.find((k) => !FILTER_KEYS.some((f) => f === k));
-  if (unknown !== undefined) return fail(`show に ${unknown} は書けない。書けるのは status・who・tag・by`);
-  if (keys.length === 0) return fail("show の組に、status・who・tag・by のどれも書いていない。1 つ以上書く");
+  if (unknown !== undefined) return fail(`show に ${unknown} は書けない。書けるのは status・who・tag・by・sort`);
+  if (!keys.some((k) => k !== "sort")) return fail("show の組に、status・who・tag・by のどれも書いていない。1 つ以上書く（sort は並べ方で、集める条件にならない）");
   if (v.by !== undefined && v.by !== "tag") return fail('show の by に書けるのは "tag" だけ（tag ごとの列に分ける）');
   if (v.by !== undefined && v.tag !== undefined) return fail('show に by: "tag" と tag は一緒に書けない。1 つの tag に絞るなら tag、tag ごとに列を分けるなら by: "tag" を書く');
   const out: SummaryFilter = {};
@@ -60,7 +62,9 @@ export function parseShow(v: unknown): Res<SummaryFilter> {
     if (typeof s !== "string" || s.trim() === "") return fail(`show の ${k} は、空でない文字列`);
     out[k] = s;
   }
+  if (v.sort !== undefined && v.sort !== "due") return fail('show の sort に書けるのは "due" だけ（期限の早い順）');
   if (v.by === "tag") out.by = "tag";
+  if (v.sort === "due") out.sort = "due";
   return ok(out);
 }
 export const STATUS_LABEL: Record<NoteStatus, string> = { decided: "決定", open: "未決", todo: "宿題", carried: "持ち越し", priority: "優先" };
