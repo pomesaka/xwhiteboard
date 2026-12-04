@@ -614,3 +614,9 @@ export function formatViolations(base: Doc, op: FormatOp, tidy: boolean): string
   }
   return [...out];
 }
+
+/** 乱数の木（tree の型の root）。深さは 4 まで、子は 0〜3 */
+export function randomTreeRoot(r: Rng, depth = 0): Record<string, unknown> {
+  const n = depth >= 4 ? 0 : Math.floor(r() * (depth === 0 ? 4 : 3.4));
+  return { text: `n${depth}-${Math.floor(r() * 1000)}`, children: Array.from({ length: n }, () => randomTreeRoot(r, depth + 1)) };
+}

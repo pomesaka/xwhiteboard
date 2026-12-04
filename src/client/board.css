@@ -1101,3 +1101,38 @@ body.export.with-comments .comment.resolved {
 body.export #stage {
   background-image: none;
 }
+
+/* 木の節のたたみ（画面だけの状態）。右の端の真ん中、子への線が出る側に、箱の内側に置く（付箋の箱は中身を切る）。
+   たたんだ節は、隠した節の数をいつも出す。開いた節の「−」は、薄く出しておき、マウスを乗せるか選ぶと濃くする。
+   WHY 薄く出す: マウスを乗せたときだけ出すと、たためることに気づけない（ui-design の「避けるもの」）。濃く出すと、子のある節が多い木で目に付く */
+.el > .fold {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  min-width: 26px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 11px;
+  background: var(--board-chip);
+  color: var(--board-on-dark);
+  font: inherit;
+  font-size: var(--board-text-label);
+  font-weight: 700;
+  line-height: 22px;
+  cursor: pointer;
+  z-index: 2;
+}
+/* 濃い節（根）の上では、チップの地が節と同じ色になるので、地と字を入れ替える */
+.shape.c-ink > .fold {
+  background: var(--board-on-dark);
+  color: var(--foreground);
+}
+.el > .fold.open {
+  opacity: 0.35;
+}
+.el:hover > .fold.open,
+.el.sel > .fold.open {
+  opacity: 1;
+}

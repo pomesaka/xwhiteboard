@@ -8,6 +8,7 @@ import { GANTT_GROUP_H, GANTT_GROUP_ROW_H, segmentsOf, GANTT_MARK_H, GANTT_PAD, 
 import type { EndMark, ShapeKind } from "../shared/model.ts";
 import { restoreOp, withGeometry } from "../shared/restore.ts";
 import { focusLabel, keptOnFocus } from "../shared/focus.ts";
+import { foldSig, foldView, liveFolds, treeIndex, treeParents, type FoldView } from "../shared/fold.ts";
 import { collect, filterOf, filterTitle, itemsOf, type Row } from "../shared/summary.ts";
 
 const SVG_NS ="http://www.w3.org/2000/svg";
@@ -147,13 +148,98 @@ function widthOnly(el: El): boolean {
   return el.type === "text" || el.type === "table" || el.type === "gantt" || el.type === "summary";
 }
 
-/** 画面で測った四角。文字と表の大きさは、見積もりではなく描いた結果を使う */
-function rectOf(el: El): Box | null {
+/** 描いた大きさの四角。ファイルの座標のまま（たたみで詰める前） */
+function measuredRect(el: El): Box | null {
   const b = boxOf(el);
   if (!b) return null;
   const n = nodes.get(el.id);
   if (n && (el.type === "text" || el.type === "table")) return { x: b.x, y: b.y, w: n.offsetWidth, h: n.offsetHeight };
   return b;
+}
+
+/** 画面で測った四角。文字と表の大きさは、見積もりではなく描いた結果を使う。木をたたんで詰めた要素は、画面の位置にする */
+function rectOf(el: El): Box | null {
+  const b = measuredRect(el);
+  if (!b) return null;
+  return { x: b.x, y: b.y - (fold.shift.get(el.id) ?? 0), w: b.w, h: fold.frameH.get(el.id) ?? b.h };
+}
+
+/** たたんだ木の節（id → 覚えたときの節の文字）。この画面だけの状態で、ボードのファイルには書かない。ボードごとに localStorage に残す */
+const FOLD_KEY = `xwb-fold:${boardPath}`;
+const folds = new Map<string, string>(readFolds());
+let fold: FoldView = foldView(treeIndex([]), new Set());
+let foldParents = new Set<string>();
+
+function readFolds(): [string, string][] {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(FOLD_KEY) ?? "[]");
+    return Array.isArray(raw) ? raw.flatMap((p) => (Array.isArray(p) && typeof p[0] === "string" && typeof p[1] === "string" ? [[p[0], p[1]] satisfies [string, string]] : [])) : [];
+  } catch {
+    // 壊れた値は、たたみ無しとして読む（画面だけの状態で、失っても描き直せば済む）
+    return [];
+  }
+}
+
+function saveFolds(): void {
+  localStorage.setItem(FOLD_KEY, JSON.stringify([...folds]));
+}
+
+/**
+ * たたみを今の要素に当て直す。描き直して消えた節、文字が変わった節、子が無くなった節のたたみは外す。
+ * 書き出し（xwb shot）では当てない。書き出しはファイルのとおりに描く
+ */
+function computeFold(): void {
+  const idx = treeIndex(exporting ? [] : [...els.values()]);
+  foldParents = treeParents(idx);
+  const live = liveFolds(idx, folds, foldParents);
+  if (live.size !== folds.size && !exporting) {
+    for (const id of folds.keys()) if (!live.has(id)) folds.delete(id);
+    saveFolds();
+  }
+  fold = foldView(idx, live, measuredRect);
+}
+
+function toggleFold(id: string): void {
+  const el = els.get(id);
+  if (!el) return;
+  if (folds.has(id)) folds.delete(id);
+  else folds.set(id, foldSig(el));
+  saveFolds();
+  // たたんで隠れた要素は、選びから外す（見えないものを消したり動かしたりしない）。select を通して、選んだ印（sel）も外す
+  computeFold();
+  select([...selection].filter((sid) => !fold.hidden.has(sid)));
+}
+
+/** 要素の箱の、上の位置と高さ（たたみで詰めた後の、画面の値）と、たたみのボタン。renderEl の後と、たたみが変わったときに当てる */
+function placeNode(el: El, n: HTMLElement): void {
+  n.style.top = `${(el.y ?? 0) - (fold.shift.get(el.id) ?? 0)}px`;
+  // 文字と表の高さは、中身から決まる
+  const h = fold.frameH.get(el.id) ?? (el.type === "text" || el.type === "table" ? undefined : el.h);
+  n.style.height = h === undefined ? "" : `${h}px`;
+  n.style.display = fold.hidden.has(el.id) ? "none" : "";
+  let btn = n.querySelector(":scope > .fold");
+  if (!foldParents.has(el.id)) {
+    btn?.remove();
+    return;
+  }
+  if (!(btn instanceof HTMLButtonElement)) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "fold";
+    // 押したときに、節を選んだり動かしたりしない
+    b.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+    b.addEventListener("dblclick", (ev) => ev.stopPropagation());
+    b.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      toggleFold(el.id);
+    });
+    n.append(b);
+    btn = b;
+  }
+  const count = fold.counts.get(el.id);
+  btn.classList.toggle("open", count === undefined);
+  btn.textContent = count === undefined ? "−" : `+${count}`;
+  btn.setAttribute("title", count === undefined ? "下の枝をたたむ" : `たたんだ ${count} 個の節を開く`);
 }
 
 /** 全部の要素が入る範囲。要素が無ければ null */
@@ -165,7 +251,7 @@ function boardBounds(): Box | null {
   for (const el of els.values()) {
     const b = rectOf(el);
     // 全体の範囲にコメントは数えない（サーバーが窓の大きさを決める boundsOf と同じ決まり）
-    if (!b || (el.type === "comment" && !showComments)) continue;
+    if (!b || (el.type === "comment" && !showComments) || fold.hidden.has(el.id)) continue;
     x1 = Math.min(x1, b.x);
     y1 = Math.min(y1, b.y);
     x2 = Math.max(x2, b.x + b.w);
@@ -411,6 +497,12 @@ function imageSrc(el: El): string {
 
 function renderEl(el: El): void {
   if (el.type === "arrow" || el.type === "stroke") return;
+  drawEl(el);
+  const n = nodes.get(el.id);
+  if (n) placeNode(el, n);
+}
+
+function drawEl(el: El): void {
   let n = nodes.get(el.id);
   if (!n) {
     n = document.createElement("div");
@@ -438,12 +530,10 @@ function renderEl(el: El): void {
   if (el.type === "container" && el.frame === "none") cls.push("frameless", ...(hoverFrame === el.id ? ["hover"] : []));
   n.className = cls.join(" ");
   n.style.left = `${el.x ?? 0}px`;
-  n.style.top = `${el.y ?? 0}px`;
   // 表は幅を書かなくても、見積もり（sizeOf）と同じ幅で描く。幅が無いと、空の表が潰れて見えなくなる
   // まとめの帯も、幅を書かなければ既定の幅で描く（幅が無いと、行の文字の長さで帯の幅が変わる）
   const width = el.type === "table" ? (el.w ?? tableCols(el) * TABLE_COL) : el.type === "summary" ? (el.w ?? SUMMARY_W) : el.w;
   n.style.width = width === undefined ? "" : `${width}px`;
-  n.style.height = el.h === undefined || el.type === "text" || el.type === "table" ? "" : `${el.h}px`;
   // 人が直している最中の欄は、ほかからの更新で描き直さない（入力中の文字が消えるため）
   if (editing?.id === el.id) return;
   // コメントは、返事が届くたびに描き直す。書いている途中なら、入力欄へフォーカスを戻す（書きかけの文は draft に持っている）
@@ -935,7 +1025,7 @@ function edgeToward(a: RouteEnd, toward: Point): Point {
 
 function arrowPoints(el: El): Point[] | null {
   // 端の要素の四角は、画面で測ったもの（rectOf）を使う。サーバーの検査は、同じ関数に見積もりを渡す
-  return arrowPath(el, rectOf, (id) => els.get(id), () => [...els.values()].filter(isSolid));
+  return arrowPath(el, rectOf, (id) => els.get(id), () => [...els.values()].filter((e) => isSolid(e) && !fold.hidden.has(e.id)));
 }
 
 function markAt(mark: EndMark, tip: Point, from: Point): SVGElement | null {
@@ -999,7 +1089,7 @@ function roundedPath(points: Point[]): string {
 function renderLines(): void {
   lines.replaceChildren();
   for (const el of els.values()) {
-    if (el.type !== "arrow" && el.type !== "stroke") continue;
+    if ((el.type !== "arrow" && el.type !== "stroke") || fold.hidden.has(el.id)) continue;
     const cls = [`c-${el.color ?? "ink"}`];
     if (selection.has(el.id)) cls.push("sel");
     if (flashing.has(el.id)) cls.push("flash");
@@ -1040,7 +1130,7 @@ function renderLines(): void {
 function positionHandle(): void {
   const only = selection.size === 1 ? els.get([...selection][0] ?? "") : undefined;
   // 1 点を指すコメント（ピン）には大きさが無いので、ハンドルを出さない
-  const sizable = only && !isLocked(only) && only.type !== "arrow" && only.type !== "stroke" && (only.type !== "comment" || only.w !== undefined);
+  const sizable = only && !isLocked(only) && !holdsFoldedTree(only) && only.type !== "arrow" && only.type !== "stroke" && (only.type !== "comment" || only.w !== undefined);
   const b = only && sizable ? rectOf(only) : null;
   handle.hidden = !b || exporting;
   if (b) {
@@ -1104,6 +1194,11 @@ function applyFocus(): void {
 }
 
 function refresh(): void {
+  computeFold();
+  for (const el of els.values()) {
+    const n = nodes.get(el.id);
+    if (n) placeNode(el, n);
+  }
   syncSummaries();
   fitFocus();
   applyFocus();
@@ -1118,7 +1213,7 @@ let showResolved = false;
 
 /** 画面に出していない要素。範囲選択や全選択で、見えないものを選んで消さないようにする */
 function isHidden(el: El): boolean {
-  return el.type === "comment" && el.resolved === true && !showResolved;
+  return (el.type === "comment" && el.resolved === true && !showResolved) || fold.hidden.has(el.id);
 }
 
 /** 固定した要素。人は、固定を外すまで動かせず、直せず、消せない */
@@ -1785,7 +1880,7 @@ function trackFrameHover(p: Point): void {
   let best: { id: string; area: number } | null = null;
   for (const el of els.values()) {
     if (el.type !== "container" || el.frame !== "none") continue;
-    const b = boxOf(el);
+    const b = rectOf(el);
     if (!b || p[0] < b.x || p[0] > b.x + b.w || p[1] < b.y || p[1] > b.y + b.h) continue;
     if (!best || b.w * b.h < best.area) best = { id: el.id, area: b.w * b.h };
   }
@@ -1811,10 +1906,18 @@ function positionPatch(el: El): Record<string, unknown> {
 }
 
 /** 動かす対象。選んだ要素と、選んだセクションの中身 */
+/**
+ * たたんで詰めた木か、それを中身に持つセクション。画面で動かさない。
+ * WHY: 詰めた木は、画面の位置とファイルの座標が違い、置いた先とファイルが食い違う。外のセクションだけを動かすと、木がその外に取り残される
+ */
+function holdsFoldedTree(el: El): boolean {
+  return fold.frozen.has(el.id) || (el.type === "container" && membersOf(els.values(), el).some((m) => fold.frozen.has(m.id)));
+}
+
 function movingSet(): Map<string, El> {
   const out = new Map<string, El>();
   for (const el of selected()) {
-    if (isLocked(el)) continue;
+    if (isLocked(el) || holdsFoldedTree(el)) continue;
     if (el.type === "arrow" && typeof el.from === "string" && typeof el.to === "string") continue;
     out.set(el.id, el);
     // セクションと一緒に動く中身のうち、固定したものはその場に残す
@@ -1971,6 +2074,7 @@ stage.addEventListener("pointermove", (ev) => {
       const dx = round(p[0] - g.start[0]);
       const dy = round(p[1] - g.start[1]);
       if (!g.moved && Math.hypot(dx, dy) * view.k < 3) return;
+      if (!g.moved && selected().some(holdsFoldedTree)) toast("たたんだ木は動かせない。たたみを開いてから動かす");
       g.moved = true;
       for (const orig of g.orig.values()) {
         const next = shifted(orig, dx, dy);

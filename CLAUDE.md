@@ -41,6 +41,7 @@ CLI（src/cli.ts）──HTTP──┐
 - **セクションの中身は座標で決まる**。親子の項目は無く、中心がセクションの中にある要素が中身（`membersOf`）。列で並べるセクション（`cols`）の並ぶ順は、要素の並び（`doc.elements`の順）で持つ。位置から入れる場所を読むのは、その操作で場所を書いた要素だけ。
 - **ボードからリンクしたローカルのファイルは、サーバーの`/files/`が返す**。返すのは、このサーバーで開いたボードのリポジトリ（`.jj`か`.git`のあるフォルダ）の中だけで、ファイルを見ずに決まる規則は`src/shared/file-link.ts`、ファイルを見る部分は`src/server/local-files.ts`にある。`xwb check`の`dead-link`とサーバーは、同じ`servedFile`を通る。URLのパスに入るトークンは、APIのトークンから導いたファイル用のもので、ボードのAPIには使えない。返したHTMLとSVGは、sandboxで画面と別のoriginにする。
 - **ファイルに書かない状態**がサーバーにある。書き込み中の枠（claim）と、注目（focus）。サーバーを起動し直すと消える。
+- **木のたたみは、ブラウザ（localStorage）だけが持つ**。ファイル、サーバー、書き出しは知らない。見せ方の決まりは`src/shared/fold.ts`にある。
 - **見た目の検査（`src/shared/check.ts`）は描かずに測る**。純粋な関数で、ファイルの有無のようにボードの外を見る検査は、呼ぶ側が`CheckContext`で手段を渡す。
 - **まとめの帯（`summary`）は中身を持たない**。付箋を状態で集める決まりは`src/shared/summary.ts`の`summarize`の1か所で、画面、帯の高さ、`xwb summary`、`xwb ls`、検査、書き出しが、全部そこを通る。
 - **型（`src/shared/template.ts`）は専用の要素を持たない**。`matrix`・`versus`・`tree`を、ふつうの要素を足す操作に展開し、全体を透明な枠（`frame: "none"`のセクション）で囲む。

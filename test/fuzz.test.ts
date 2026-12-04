@@ -3,7 +3,8 @@
 // 落ちたら、出力の seed と操作を、手で書いたテスト（model.test.ts、restore.test.ts）に写してから直す。
 import { expect, test } from "bun:test";
 import { applyOps, boxOf, emptyDoc, isRecord, isSolid, membersOf, OUTER_GAP, type Box } from "../src/shared/model.ts";
-import { agentOp, bandOverlaps, board, gesture, overlaps, rng, violations } from "./random.ts";
+import { agentOp, bandOverlaps, board, gesture, overlaps, randomTreeRoot, rng, violations } from "./random.ts";
+import { foldView, treeIndex } from "../src/shared/fold.ts";
 import { send, undone, type Op } from "./screen.ts";
 import { filterOf } from "../src/shared/summary.ts";
 
@@ -212,4 +213,47 @@ test("場所を書かずに足したセクションと型は、帯の段に入�
   }
   expect(broken).toEqual([]);
   expect(tried).toBe(SEEDS);
+}, TIMEOUT);
+
+test("木の形とたたむ節をどう選んでも、見える節は重ならず、詰めた枠に収まり、枠は高くならない", () => {
+  const broken: unknown[] = [];
+  let tried = 0;
+  for (let seed = 1; seed <= SEEDS; seed++) {
+    const r = rng(seed);
+    const ops: Op[] = [{ op: "template", kind: "tree", id: "tr", x: 0, y: 0, root: randomTreeRoot(r) }];
+    // 枠の外の付箋と、木をまたぐ矢印、輪になる矢印を混ぜる
+    ops.push({ op: "add", el: { id: "out", type: "shape", x: 3000, y: 0 } });
+    const res = applyOps(emptyDoc("t"), ops);
+    if (!res.ok) throw new Error(res.error);
+    let els = res.value.doc.elements;
+    const nodes = els.filter((e) => e.type === "shape" && e.id.startsWith("tr-"));
+    const pick = (): string => nodes[Math.floor(r() * nodes.length)]?.id ?? "tr-1";
+    const extra: Op[] = [{ op: "add", el: { id: "x1", type: "arrow", from: "out", to: pick() } }];
+    if (r() < 0.3) extra.push({ op: "add", el: { id: "x2", type: "arrow", from: pick(), to: pick() } });
+    // 自分を指す矢印（pick が同じ節を選んだとき）も、断られずに足せる
+    const more = applyOps(res.value.doc, extra);
+    if (!more.ok) throw new Error(more.error);
+    els = more.value.doc.elements;
+    const folded = new Set(nodes.filter(() => r() < 0.3).map((n) => n.id));
+    const v = foldView(treeIndex(els), folded);
+    if (v.counts.size === 0) continue;
+    tried++;
+    const shown = els.flatMap((e) => {
+      const b = e.type === "shape" && !v.hidden.has(e.id) ? boxOf(e) : null;
+      return b && e.id.startsWith("tr-") ? [{ id: e.id, ...b, y: b.y - (v.shift.get(e.id) ?? 0) }] : [];
+    });
+    const frame = els.find((e) => e.id === "tr");
+    const fh = v.frameH.get("tr");
+    const problems: string[] = [];
+    for (const [i, p] of shown.entries()) for (const q of shown.slice(i + 1)) if (p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h) problems.push(`重なり ${p.id} ${q.id}`);
+    if (fh === undefined || frame?.h === undefined || frame.y === undefined) problems.push("枠の高さが無い");
+    else {
+      if (fh > frame.h) problems.push(`枠が高くなった ${fh} > ${frame.h}`);
+      for (const p of shown) if (p.y < frame.y || p.y + p.h > frame.y + fh) problems.push(`枠の外 ${p.id}`);
+    }
+    for (const a of els) if (a.type === "arrow" && !v.hidden.has(a.id) && [a.from, a.to].some((end) => typeof end === "string" && v.hidden.has(end))) problems.push(`隠した節への矢印が見える ${a.id}`);
+    if (problems.length > 0) broken.push({ seed, folded: [...folded], problems: problems.slice(0, 3) });
+  }
+  expect(broken).toEqual([]);
+  expect(tried).toBeGreaterThan(SEEDS / 3);
 }, TIMEOUT);
