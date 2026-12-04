@@ -485,3 +485,25 @@ describe("画面の操作と「元に戻す」の間に、エージェントが�
 test("変わった要素が無い操作では、元に戻す操作を作らない", () => {
   expect(restoreOp(byId(base), [{ op: "title", title: "題名" }], apply(base, [{ op: "title", title: "題名" }]))).toBeNull();
 });
+
+describe("画面の操作 → 元に戻す で、木として並べる枠が元に戻る", () => {
+  // 型の tree（枠 tr、根 tr-1 の子が A tr-2（子 A1 tr-3、A2 tr-4）と B tr-5）。B を指すコメント k。枠の下に付箋 below、外に付箋 out
+  const tree = apply(emptyDoc("t"), [
+    { op: "template", kind: "tree", id: "tr", x: 0, y: 0, root: { text: "根", children: [{ text: "A", children: ["A1", "A2"] }, "B"] } },
+  ]).doc;
+  const doc = apply(tree, [
+    { op: "add", el: { id: "k", type: "comment", x: 600, y: 300, on: "tr-5" } },
+    { op: "add", el: { id: "below", type: "shape", x: 0, y: 600, w: 220, h: 110, text: "下" } },
+    { op: "add", el: { id: "out", type: "shape", x: 1400, y: 0, w: 220, h: 110, text: "外" } },
+  ]).doc;
+  test.each<[string, Gesture | null]>([
+    ["B を兄の上へドラッグして、兄弟の順を入れ替える", drag(doc, ["tr-5"], 0, -200)],
+    ["子のある A を枠の外へ出す", drag(doc, ["tr-2"], 0, 1200)],
+    ["外の付箋を枠へ入れる", drag(doc, ["out"], -800, 100)],
+    ["子のある A を消す", rm(doc, ["tr-2"])],
+    ["A1 の文字を伸ばす（節が伸び、枠が伸びて下の付箋が下がる）", setOps(doc, [{ id: "tr-3", patch: { text: "長い本文を書いた節。".repeat(8) } }])],
+    ["B から A1 へ矢印を足す", { ...add({ id: "x", type: "arrow", from: "tr-5", to: "tr-3" }), ops: [{ op: "add", el: { id: "x", type: "arrow", from: "tr-5", to: "tr-3" } }] }],
+    ["枠ごと動かす", drag(doc, ["tr"], 300, 0)],
+    ["コメントのある B を消す", rm(doc, ["tr-5"])],
+  ])("%s", (_name, g) => expectRoundtrip(doc, g));
+});

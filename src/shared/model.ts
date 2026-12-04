@@ -5,6 +5,7 @@ import { FILE_LINK_EXT, isBoardRef, isFileRef, plainText } from "./rich.ts";
 import { formatOp } from "./format.ts";
 import { bandSlots, collect, columnsOf, rowsFor, slotsFor } from "./summary.ts";
 import { expandTemplate } from "./template.ts";
+import { layoutTree } from "./tree-arrange.ts";
 import { SIDES, type Side } from "./route.ts";
 
 /** セクションの枠の描き方。none だけ（書かなければ、ふつうのセクション） */
@@ -181,6 +182,11 @@ export interface El {
   due?: string;
   /** セクションの中身を、この列の数で詰めて並べる。書くと、中身の位置と幅、セクションの高さを xwb が決める */
   cols?: number;
+  /**
+   * セクションの中身の図形を、中の矢印を親子とする木として並べる。書くと、節の位置と大きさ、セクションの大きさを xwb が決める（src/shared/tree-arrange.ts）。
+   * 型の tree が作る透明な枠に付く
+   */
+  arrange?: "tree";
 }
 
 /** 人がブラウザで変えて、まだ Claude に送っていない要素。before は、前に送った時点の要素 */
@@ -226,7 +232,7 @@ export const OUTER_GAP = 60;
 
 const FIELDS: Record<ElType, readonly string[]> = {
   shape: ["x", "y", "w", "h", "text", "title", "who", "status", "carriedFrom", "due", "tag", "color", "shape", "size", "align", "border", "hollow", "dashed"],
-  container: ["x", "y", "w", "h", "title", "question", "answer", "color", "cols", "frame"],
+  container: ["x", "y", "w", "h", "title", "question", "answer", "color", "cols", "frame", "arrange"],
   text: ["x", "y", "w", "text", "size", "align", "color"],
   arrow: ["from", "to", "label", "dashed", "heads", "color", "route", "fromSide", "toSide", "bends", "startHead", "endHead"],
   table: ["x", "y", "w", "head", "rows"],
@@ -375,6 +381,10 @@ export function parseEl(raw: unknown): Res<El> {
       case "cols":
         if (!isNum(v) || !Number.isInteger(v) || v < 1 || v > MAX_COLS) return fail(`cols は 1〜${MAX_COLS} の整数`);
         el.cols = v;
+        break;
+      case "arrange":
+        if (v !== "tree") return fail('arrange は "tree"（中の矢印を親子として、図形を木に並べる）');
+        el.arrange = v;
         break;
       case "crop": {
         if (!isRecord(v) || !isNum(v.zoom) || !isNum(v.x) || !isNum(v.y)) return fail("crop は { zoom, x, y }");
@@ -557,6 +567,7 @@ export function parseEl(raw: unknown): Res<El> {
   }
   if (el.carriedFrom !== undefined && el.status !== undefined && !isOneOf(CARRIABLE, el.status)) return fail("carriedFrom を書くなら、status は carried か todo か open か、書かない");
   if (type === "image" && (el.src === undefined) === (el.svg === undefined)) return fail("image には src か svg のどちらか 1 つを書く");
+  if (el.cols !== undefined && el.arrange !== undefined) return fail("cols と arrange は一緒に書けない。列に詰めるか、木に並べるかのどちらか");
   if (el.frame === "none") {
     const denied = FRAMELESS_DENY.find((k) => raw[k] !== undefined);
     if (denied !== undefined) return fail(`frame: "none" のセクション（透明な枠）に ${denied} は書けない。透明な枠は、図や位置に意味がある配置を、見た目を増やさずに 1 つのまとまりにするためのもの。題名や論点を見せるなら frame を書かない`);
@@ -1127,13 +1138,19 @@ interface Arranged {
   reordered: boolean;
 }
 
+/** xwb が中身を並べるセクション。列で並べる（cols）か、木として並べる（arrange） */
+export function isArranged(c: El): boolean {
+  return c.type === "container" && (c.cols !== undefined || c.arrange !== undefined);
+}
+
 /**
- * 列の指定（cols）があるセクションを、全部並べ直す。
- * 中身（中心が枠の中にある、場所をふさぐ要素）を、左上から列に詰め、セクションの高さを中身に合わせる。中身が無ければ、題名の帯だけの高さに畳む。
+ * 列の指定（cols）があるセクションと、木として並べる枠（arrange）を、全部並べ直す。
+ * 列のセクションは、中身（中心が枠の中にある、場所をふさぐ要素）を、左上から列に詰め、セクションの高さを中身に合わせる。中身が無ければ、題名の帯だけの高さに畳む。
+ * 木の枠は、中の図形を矢印の親子で並べ（tree-arrange.ts の layoutTree）、枠の幅と高さを中身に合わせる。節が無ければ、大きさを変えない。右へ伸びたら、右のものもずらす。
  * kept は、セクションの id ごとの、位置に関わらず、そのセクションの中身と読む要素の id（applyOps の kept）。ほかのセクションの中身には数えない。
  * placed は、このまとまりで場所を書いた要素の id（orderOf）。
  */
-function arrangeCols(els: readonly El[], kept: ReadonlyMap<string, readonly string[]>, placed: ReadonlySet<string>): Arranged {
+function arrangeSections(els: readonly El[], kept: ReadonlyMap<string, readonly string[]>, placed: ReadonlySet<string>): Arranged {
   const work = [...els];
   const index = new Map(work.map((e, i) => [e.id, i]));
   const get = (id: string): El | undefined => work[index.get(id) ?? -1];
@@ -1145,23 +1162,26 @@ function arrangeCols(els: readonly El[], kept: ReadonlyMap<string, readonly stri
     work[i] = next;
     changed.add(next.id);
   };
-  const sections = work.filter((e) => e.type === "container" && e.cols !== undefined);
+  const sections = work.filter(isArranged);
   for (const { id } of sections) {
     // 先に並べたセクションが伸びて、押し下げられていることがあるので、今の形を読み直す
     const c = get(id);
     const cb = c ? boxOf(c) : null;
-    if (!c || !cb || c.cols === undefined) continue;
+    if (!c || !cb || !isArranged(c)) continue;
     const own = new Set(kept.get(id) ?? []);
     const elsewhere = new Set([...kept].flatMap(([section, ids]) => (section === id ? [] : ids)));
-    const items = work.flatMap((el): Item[] => {
-      const box = isSolid(el) ? boxOf(el) : null;
-      return box && !elsewhere.has(el.id) && (own.has(el.id) || centerIn(box, cb)) ? [{ el, box }] : [];
-    });
-    const grid = gridOf(c, cb, c.cols, orderOf(items, placed));
+    const itemsIn = (frame: Box): Item[] =>
+      work.flatMap((el): Item[] => {
+        const box = isSolid(el) ? boxOf(el) : null;
+        return box && !elsewhere.has(el.id) && (own.has(el.id) || centerIn(box, frame)) ? [{ el, box }] : [];
+      });
+    const items = itemsIn(cb);
+    // 木として並べる枠は、要素の並びを変えない（兄弟の順は位置で読む）
+    const grid = c.cols !== undefined ? { ...gridOf(c, cb, c.cols, orderOf(items, placed)), w: cb.w } : layoutTree(c, cb, items.map((it) => it.el), work);
     // 並ぶ順を、ボードの要素の並びに書き戻す。中身が占めていた位置の中で入れ替える。
     // WHY: 要素の並びは重なり順でもある。中身の集まりが同じなら、中身でない要素との前後は変わらない。
     // 中身が加わるか抜けると、前からいた中身が、中身でない要素をまたいで動くことがある
-    if (grid.cells.some((m, i) => m.id !== items[i]?.el.id)) {
+    if (c.cols !== undefined && grid.cells.some((m, i) => m.id !== items[i]?.el.id)) {
       const slots = items.flatMap((it) => index.get(it.el.id) ?? []);
       // 書き戻す前の要素を先に全部取る。書き戻しの途中は、位置の表（index）が古い
       const moving = grid.cells.flatMap((m) => get(m.id) ?? []);
@@ -1183,14 +1203,27 @@ function arrangeCols(els: readonly El[], kept: ReadonlyMap<string, readonly stri
       for (const note of work.filter((e) => e.type === "comment" && e.on === next.id)) put(shifted(note, (next.x ?? 0) - (old?.x ?? 0), (next.y ?? 0) - (old?.y ?? 0)));
       put(next);
     }
-    const h = grid.h;
-    put({ ...c, h });
+    const { w, h } = grid;
+    put({ ...c, w, h });
     // 縮んだときは、下のものを動かさない（間が OUTER_GAP より狭くなっていても、押し下げない）
     const push = h > cb.h ? growthPush(others, cb, { ...cb, h }, OUTER_GAP, true) : null;
     // 押し下げた要素を指しているコメントは、一緒に動かす
     const pushed = new Set(push?.units.flatMap((u) => u.ids));
     for (const el of [...work]) {
       if (pushed.has(el.id) || (el.type === "comment" && el.on !== undefined && pushed.has(el.on))) put(shifted(el, 0, push?.dy ?? 0));
+    }
+    // 木の枠は、段が増えると右へも伸びる。右にあるものをずらす。下へずらした後のまとまりで見る（下へずれたものは、縦の範囲が重ならない）
+    if (w > cb.w) {
+      const after = { ...cb, w, h };
+      // まとまりは、並べる前に取ったもの（others）を、下へずらしたぶんだけ動かして使う。
+      // WHY 取り直さない: 広げた後の枠で取ると、伸びた枠に中心が入った外の要素が、枠の中身に数えられ、ずらされずに残る
+      const down = new Set(push?.units.map((u) => u.head));
+      const moved = others.map((u) => (down.has(u.head) ? { ...u, box: { ...u.box, y: u.box.y + (push?.dy ?? 0) } } : u));
+      const right = growthPushRight(moved, cb, after, OUTER_GAP);
+      const shoved = new Set(right?.units.flatMap((u) => u.ids));
+      for (const el of [...work]) {
+        if (shoved.has(el.id) || (el.type === "comment" && el.on !== undefined && shoved.has(el.on))) put(shifted(el, right?.dx ?? 0, 0));
+      }
     }
   }
   return { els: work, changed: [...changed], reordered };
@@ -1466,7 +1499,7 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
 
   /** 列で並べるセクションを並べ直し、まとめの帯の高さを合わせる。位置を読む操作の前と、まとまりの最後に呼ぶ */
   const settle = (): void => {
-    const r = arrangeCols(doc.elements, kept, placed);
+    const r = arrangeSections(doc.elements, kept, placed);
     // WHY 並べ直しの後: 並べ直しで伸びたセクションが、帯を押し下げていることがある。帯の高さは、付箋の状態だけで決まり、並べ直しでは変わらない
     const s = settleSummaries(r.els);
     doc.elements = s.els;
@@ -1485,14 +1518,15 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
   const readsLayout = (op: Record<string, unknown>): boolean => {
     // 型は、場所を書かなければ、今ある要素から置き場所を決める（outerSpot）。move は、移す先のセクションの今の中身から場所を決める
     if (op.op === "template" || op.op === "format" || op.op === "move") return true;
-    // cols を外すと、in で足した要素を並べる機会が無くなる
-    if (op.op === "set") return isRecord(op.patch) && op.patch.cols === null;
+    // cols か arrange を外すと、in で足した要素を並べる機会が無くなる
+    if (op.op === "set") return isRecord(op.patch) && (op.patch.cols === null || op.patch.arrange === null);
     if (op.op !== "add" || !isRecord(op.el)) return false;
     // コメントは、指す要素の、並べ終わった場所に書かれる
     if (op.el.type === "comment") return true;
     if (!isOneOf(NEEDS_PLACE, op.el.type) || (op.el.x !== undefined && op.el.y !== undefined)) return false;
     // 場所を書かない add（above、cols の無いセクションへの in、全体の右）。cols のセクションへの in だけは、場所を並べ直しが決めるので、位置を読まない
-    return (typeof op.in === "string" ? byId.get(op.in) : undefined)?.cols === undefined;
+    const into = typeof op.in === "string" ? byId.get(op.in) : undefined;
+    return into === undefined || !isArranged(into);
   };
 
   // 型（template）は、要素を足す操作の並びに展開して、その場に差し込む。labels は、エラーに出す操作の番号（渡された並びでの番号）
@@ -1555,12 +1589,15 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
               const c = typeof op.in === "string" ? byId.get(op.in) : undefined;
               if (!c || c.type !== "container") return fail(`${at}: in のセクションが無い: ${JSON.stringify(op.in)}`);
               const cb = boxOf(c) ?? { x: 0, y: 0, w: 0, h: 0 };
-              if (c.cols !== undefined) {
-                if (type === "container") return fail(`${at}: cols のあるセクション（${c.id}）に、in でセクションは足せない。cols はセクションを並べない`);
+              if (isArranged(c)) {
+                // 木の枠の節は図形だけ。文字や表を入れると、並べ直しが動かさず、伸びた木と重なる
+                if (c.arrange !== undefined && type !== "shape") return fail(`${at}: 木の枠（${c.id}）に in で足せるのは図形（shape）だけ。節にならない ${type} は、枠の外に置く`);
+                if (type === "container") return fail(`${at}: ${c.cols !== undefined ? "cols" : "arrange"} のあるセクション（${c.id}）に、in でセクションは足せない。xwb はセクションを並べない`);
                 // 場所は、次の並べ直し（settle）が決める。ここでは、中身を置き始める場所に仮に置き、このセクションに足したと控える。
                 // WHY セクションを仮に伸ばさない: 伸ばした枠に、下にあった別の要素が入って、中身に数えられる
-                raw.x = cb.x + PAD;
-                raw.y = cb.y + sectionTop(c);
+                // 木の枠では、中心を右下の角のすぐ内側に置く。並べ直しは兄弟と根を上からの順に並べるので、いちばん下（最後）に入る
+                raw.x = c.cols !== undefined ? cb.x + PAD : cb.x + cb.w - 1 - size.w / 2;
+                raw.y = c.cols !== undefined ? cb.y + sectionTop(c) : cb.y + cb.h - 1 - size.h / 2;
                 intoCols = c.id;
                 break place;
               }
@@ -1622,7 +1659,9 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
         if (!r.ok) return fail(`${at}: ${r.error}`);
         // 列で並べるセクションの高さは、中身から決まる。set で書かれた h は捨てる（cols を初めて書く set でも同じ）。
         // WHY: 書かれた h で枠を広げると、並べ直しが、下にあった外の要素を中身と読む
-        if (r.value.cols !== undefined) r.value.h = el.h;
+        // 木の枠は、幅も中身から決まる
+        if (r.value.cols !== undefined || r.value.arrange !== undefined) r.value.h = el.h;
+        if (r.value.arrange !== undefined) r.value.w = el.w;
         // まとめの帯の高さも同じ（集めた行の数から決まる）。今の h のままにして、まとまりの最後に合わせる
         if (r.value.type === "summary") {
           if (el.h === undefined) delete r.value.h;
@@ -1630,7 +1669,7 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
         }
         const before = el.type === "container" ? boxOf(el) : null;
         const after = boxOf(r.value);
-        if (before && after && (before.x !== after.x || before.y !== after.y || before.w !== after.w || (el.cols === undefined && r.value.cols !== undefined))) sited.set(el.id, at);
+        if (before && after && (before.x !== after.x || before.y !== after.y || before.w !== after.w || (!isArranged(el) && isArranged(r.value)))) sited.set(el.id, at);
         // セクションの下の端を set で下げたときも、in で伸びたときと同じに、下のものをずらす
         if (before && after && before.x === after.x && before.y === after.y && after.h > before.h) pushDown(growthPush(unitsBut(el.id), before, after, OUTER_GAP));
         // 右の端を set で右へ広げたときも、同じ考え方で、右のものをずらす。縮んだときは、左へ詰めない（詰めるのは format）
@@ -1644,9 +1683,9 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
           const sb = section ? boxOf(section) : null;
           // 列で並べるセクションの中身は、並べ直しが行の高さから置き直し、セクションも伸ばす。伸びた要素は、そのセクションの中身のままにする。
           // WHY ここで伸ばさない: ここの押し下げは、下の端にかかっていた外の要素を残すので、その要素が、伸びた枠に入って中身になる
-          const home = doc.elements.find((c) => c.cols !== undefined && membersOf(doc.elements, c).some((m) => m.id === el.id));
+          const home = doc.elements.find((c) => isArranged(c) && membersOf(doc.elements, c).some((m) => m.id === el.id));
           if (home) keep(home.id, [el.id]);
-          if (section && sb && section.cols === undefined) {
+          if (section && sb && !isArranged(section)) {
             // WHY 中身をずらす前にまとまりを取る: ずらした後だと、枠から出た中身が、セクションの外の要素と読まれて、もう一度押し下げられる
             const outside = unitsBut(section.id);
             // 同じセクションの、ほかの中身。in で足して仮の場所にある要素は、このセクションの中身ではないので除く
@@ -1673,7 +1712,7 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
         // WHY このまとまりでもう動かした要素は連れていかない: 画面は、選んだ順に、セクションと中身を絶対座標の set で送る。中身の set が先に来ると、2 回動く。
         // セクションを 2 つ動かすと、先のセクションが連れていった中身が、後のセクションの動かす前の枠に入って、2 回動く
         // 透明な枠も、中身を連れていく。WHY: 図を 1 つのまとまりとして動かすための枠で、枠だけ動くと図が枠の外に残る
-        const within = moved && el.type === "container" && (el.cols !== undefined || el.frame === "none") ? ridersOf(doc.elements, el) : [];
+        const within = moved && el.type === "container" && (isArranged(el) || el.frame === "none") ? ridersOf(doc.elements, el) : [];
         const riders = new Set(within.map((e) => e.id).filter((id) => !relocated.has(id)));
         replace(r.value);
         touch(el.id);
@@ -1733,8 +1772,8 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
         const cb = boxOf(c) ?? { x: 0, y: 0, w: 0, h: 0 };
         const size = sizeOf(el);
         const sets: Record<string, unknown>[] = [];
-        if (c.cols !== undefined) {
-          // 列で並べるセクションでは、中心が枠の右下の角のすぐ内側に来る所に置く。並べ直しが、この位置から、列の最後に入れる。
+        if (isArranged(c)) {
+          // 列で並べるセクションと木の枠では、中心が枠の右下の角のすぐ内側に来る所に置く。並べ直しが、この位置から、列の最後に入れる。
           // WHY 中心で決める: 中身かどうかは中心で決まる。中身の下に置くと、中心が枠の外に出て、中身にならない
           sets.push({ op: "set", id: el.id, patch: { x: cb.x + cb.w - 1 - size.w / 2, y: cb.y + cb.h - 1 - size.h / 2 } });
         } else {
@@ -1809,7 +1848,7 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
         if (!rms || !adds || !sets || !order) return fail(`${at}: restore の rm・add・set・order は配列で書く`);
         const members = op.members ?? {};
         if (!isRecord(members) || Object.values(members).some((ids) => !Array.isArray(ids))) return fail(`${at}: restore の members は { セクションの id: [中身の id] } で書く`);
-        const arrangedNow = doc.elements.filter((e) => e.type === "container" && e.cols !== undefined);
+        const arrangedNow = doc.elements.filter(isArranged);
         const prior = new Map(arrangedNow.map((c) => [c.id, membersOf(doc.elements, c).flatMap((m) => (isSolid(m) ? [m.id] : []))]));
         /** この操作の直前の、セクションの高さ */
         const heights = new Map(doc.elements.flatMap((e): [string, number][] => (e.type === "container" && e.h !== undefined ? [[e.id, e.h]] : [])));
@@ -1900,7 +1939,7 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
           const c = byId.get(id);
           const now = c ? boxOf(c) : null;
           if (!c || !now) continue;
-          if (c.cols !== undefined) {
+          if (isArranged(c)) {
             const mine = membersIn(id);
             const stay = (prior.get(id) ?? []).filter((m) => !(sitedHere.has(m) && !mine.includes(m)));
             keep(id, [...mine, ...stay].flatMap((m) => (typeof m === "string" && isSolid(byId.get(m) ?? c) ? [m] : [])));
@@ -1944,7 +1983,7 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
   // WHY: 前に書かれたボードには、重なった配置が残っている。断ると、中にセクションのあるセクションを動かせない
   const boxBefore = new Map(base.elements.flatMap((e): [string, Box & { arranged: boolean }][] => {
     const b = e.type === "container" ? boxOf(e) : null;
-    return b ? [[e.id, { ...b, arranged: e.cols !== undefined }]] : [];
+    return b ? [[e.id, { ...b, arranged: isArranged(e) }]] : [];
   }));
   for (const [id, at] of sited) {
     const el = byId.get(id);
@@ -1952,11 +1991,11 @@ export function applyOps(base: Doc, ops: unknown, ctx: OpsContext = { by: "claud
     if (!el || !box) continue;
     const was = boxBefore.get(id);
     const other = doc.elements.find((o) => {
-      const ob = o.type === "container" && o.id !== id && (el.cols !== undefined || o.cols !== undefined) ? boxOf(o) : null;
+      const ob = o.type === "container" && o.id !== id && (isArranged(el) || isArranged(o)) ? boxOf(o) : null;
       const ow = boxBefore.get(o.id);
       return ob !== null && overlaps(box, ob, 0) && !(was && ow && (was.arranged || ow.arranged) && overlaps(was, ow, 0));
     });
-    if (other) return fail(`${at}: セクション ${id} が、セクション ${other.id} に重なる。列で並べるセクション（cols）は、ほかのセクションと重ねて置けない（中身が混ざる）。空いている場所へ動かす`);
+    if (other) return fail(`${at}: セクション ${id} が、セクション ${other.id} に重なる。列で並べるセクション（cols）と木の枠（arrange）は、ほかのセクションと重ねて置けない（中身が混ざる）。空いている場所へ動かす`);
   }
 
   settle();

@@ -3,7 +3,9 @@
 // 落ちたら、出力の seed と操作を、手で書いたテスト（model.test.ts、restore.test.ts）に写してから直す。
 import { expect, test } from "bun:test";
 import { applyOps, boxOf, emptyDoc, isRecord, isSolid, membersOf, OUTER_GAP, type Box } from "../src/shared/model.ts";
-import { agentOp, bandOverlaps, board, gesture, overlaps, randomTreeRoot, rng, violations } from "./random.ts";
+import { agentOp, bandOverlaps, board, gesture, int, overlaps, randomTreeRoot, rng, violations } from "./random.ts";
+import { checkBoard } from "../src/shared/check.ts";
+import { treeParents } from "../src/shared/tree-arrange.ts";
 import { foldView, treeIndex } from "../src/shared/fold.ts";
 import { send, undone, type Op } from "./screen.ts";
 import { filterOf } from "../src/shared/summary.ts";
@@ -256,4 +258,63 @@ test("木の形とたたむ節をどう選んでも、見える節は重なら�
   }
   expect(broken).toEqual([]);
   expect(tried).toBeGreaterThan(SEEDS / 3);
+}, TIMEOUT);
+
+test("木として並べる枠に、節を足す・消す・文字を伸ばす・動かすを重ねても、節は重ならず、枠に収まり、子は親より右の段にある", () => {
+  const broken: unknown[] = [];
+  for (let seed = 1; seed <= SEEDS; seed++) {
+    const r = rng(seed);
+    let doc = emptyDoc("t");
+    const first = applyOps(doc, [{ op: "template", kind: "tree", id: "tr", x: 0, y: 0, root: randomTreeRoot(r) }, { op: "add", el: { id: "below", type: "shape", x: 0, y: 2400 } }]);
+    if (!first.ok) throw new Error(first.error);
+    doc = first.value.doc;
+    for (let step = 0; step < 6; step++) {
+      const nodes = doc.elements.filter((e) => e.type === "shape" && e.id !== "below");
+      const pick = (): string => nodes[Math.floor(r() * nodes.length)]?.id ?? "tr-1";
+      const k = r();
+      const id = `n${step}`;
+      const ops: Op[] =
+        k < 0.35
+          ? [{ op: "add", in: "tr", el: { id, type: "shape", text: id } }, { op: "add", el: { id: `a${step}`, type: "arrow", from: pick(), to: id } }]
+          : k < 0.5
+            ? [{ op: "rm", id: pick() }]
+            : k < 0.7
+              ? [{ op: "set", id: pick(), patch: { text: "長い本文。".repeat(int(r, 1, 12)) } }]
+              : k < 0.85
+                ? [{ op: "set", id: pick(), patch: { y: int(r, 0, 600) } }]
+                : [{ op: "add", el: { id: `a${step}`, type: "arrow", from: pick(), to: pick() } }];
+      const res = applyOps(doc, ops);
+      if (!res.ok) continue;
+      doc = res.value.doc;
+      const frame = doc.elements.find((e) => e.id === "tr");
+      const fb = frame ? boxOf(frame) : null;
+      // 節を枠の外へ動かすと、木から外れる（その場所に残る）。見るのは、枠の中身の節だけ
+      const inside = frame ? membersOf(doc.elements, frame).filter((e) => e.type === "shape") : [];
+      const problems: string[] = [];
+      const boxes = inside.flatMap((e) => {
+        const b = boxOf(e);
+        return b ? [{ id: e.id, ...b }] : [];
+      });
+      for (const [i, p] of boxes.entries()) for (const q of boxes.slice(i + 1)) if (p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h) problems.push(`重なり ${p.id} ${q.id}`);
+      if (fb) for (const p of boxes) if (p.x < fb.x || p.y < fb.y || p.x + p.w > fb.x + fb.w || p.y + p.h > fb.y + fb.h) problems.push(`枠の外 ${p.id}`);
+      const { parent } = treeParents(inside, doc.elements);
+      const byId = new Map(boxes.map((b) => [b.id, b]));
+      // 矢印が木になっているとき（検査の tree-shape が出ないとき）だけ、子は親より右の段にある。輪では、輪の中の左の節を根にするため
+      const treeShaped = !checkBoard(doc, { style: true }).some((i) => i.kind === "tree-shape");
+      for (const [child, par] of parent) {
+        const c = byId.get(child);
+        const p = byId.get(par);
+        if (treeShaped && c && p && c.x <= p.x) problems.push(`子 ${child} が親 ${par} より右でない`);
+      }
+      const again = applyOps(doc, [{ op: "title", title: "t" }]);
+      if (again.ok && again.value.updated.length > 0) problems.push(`落ち着いていない ${again.value.updated.map((e) => e.id).join(",")}`);
+      const below = doc.elements.find((e) => e.id === "below");
+      if (fb && below && (below.y ?? 0) < fb.y + fb.h) problems.push("下の付箋が枠に入った");
+      if (problems.length > 0) {
+        broken.push({ seed, step, ops, problems: problems.slice(0, 3) });
+        break;
+      }
+    }
+  }
+  expect(broken).toEqual([]);
 }, TIMEOUT);

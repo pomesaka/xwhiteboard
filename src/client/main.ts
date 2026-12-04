@@ -1701,7 +1701,7 @@ function renderBar(): void {
     // 透明な枠には、論点・結論と、列の並べ方を書けない（model.ts の parseEl が断る）
     const framed = sel.filter((e) => e.type === "container" && e.frame !== "none");
     if (sel.length === 1 && first?.type === "container" && first.frame !== "none") add(button("論点", false, () => editSectionField(first, "question"), "論点を書く"), button("結論", false, () => editSectionField(first, "answer"), "結論を書く"));
-    if (framed.length > 0) add(picker("中身の並べ方", COLS_OPTIONS, COLS_LABEL, COLS_OPTIONS.find((o) => o === now) ?? null, (v) => void setOps(framed.map((e) => ({ id: e.id, patch: { cols: v === "0" ? null : Number(v) } })))));
+    if (framed.length > 0) add(picker("中身の並べ方", COLS_OPTIONS, COLS_LABEL, COLS_OPTIONS.find((o) => o === now) ?? null, (v) => void setOps(framed.map((e) => ({ id: e.id, patch: v === "0" ? { cols: null } : { cols: Number(v), arrange: null } })))));
   }
   if (sel.length === 1 && first?.type === "gantt") {
     sep();

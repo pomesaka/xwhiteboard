@@ -23,7 +23,7 @@ function pick<T>(r: Rng, xs: readonly T[]): T {
   if (v === undefined) throw new Error("空の並びからは選べない");
   return v;
 }
-const int = (r: Rng, lo: number, hi: number, step = 1): number => lo + Math.floor((r() * (hi - lo)) / step) * step;
+export const int = (r: Rng, lo: number, hi: number, step = 1): number => lo + Math.floor((r() * (hi - lo)) / step) * step;
 
 const STATUSES = ["decided", "open", "todo", "carried", "priority"] as const;
 const WHO = ["設楽", "高坂", " 設楽 "] as const;

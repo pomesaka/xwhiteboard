@@ -2,6 +2,7 @@
 // 画面（src/client/main.ts）だけが使う。ファイル、xwb shot、書き出し、検査は、たたみを見ない。
 // WHY 木に専用の要素が無い: 型（template.ts）は、透明な枠・節・矢印に展開する。子は、枠の中身どうしをつなぐ矢印から読む
 import { boxOf, GAP, isSolid, membersOf, PAD, type Box, type El } from "./model.ts";
+import { layoutTree } from "./tree-arrange.ts";
 
 /** 画面で、たたみを当てた後の見せ方 */
 export interface FoldView {
@@ -112,7 +113,8 @@ function descendantsOf(idx: TreeIndex, nodeId: string): Set<string> {
 
 /**
  * たたんだ節（folded）から、画面の見せ方を決める。
- * 詰め方: たたんだ節のある枠で、木の節を、たたんだ節を葉とみなして、型（template.ts の tree）と同じ決まりで並べ直す。
+ * 詰め方は 2 つ。木として並べる枠（arrange）は、隠した節を除いて、ファイルと同じ並べ方（tree-arrange.ts の layoutTree）で並べ、縦のずれだけを使う。
+ * arrange の無い枠（前のファイルの型の木）は、たたんだ節を葉とみなして、型（template.ts の tree）の決まりで並べ直す。
  * 節は、木のいちばん上の段から、葉ごとに 1 段（節の高さと GAP）を取り、親は子の段の真ん中に置く。横の位置は変えない。
  * 木でない中身（題名の文字など）と、枠の外は動かさない。
  * 詰めて空いて見える所にも、ファイルの上では隠した節がある。たたんでいる間にそこへ置いた要素は、開くと節と重なることがある（受け入れている。画面だけの状態にした代わり）
@@ -150,6 +152,18 @@ export function foldView(idx: TreeIndex, folded: ReadonlySet<string>, box: (el: 
     if (!fb) continue;
     frozen.add(frame.id);
     for (const m of members) frozen.add(m.id);
+    // 木として並べる枠は、並べ直し（tree-arrange.ts）に、隠した節を除いて並べさせる。ファイルの木と同じ決まりで詰まる
+    if (frame.arrange === "tree") {
+      const visible = members.filter((m) => isSolid(m) && !hidden.has(m.id));
+      const laid = layoutTree(frame, fb, visible, els.filter((e) => !hidden.has(e.id)));
+      for (const n of laid.cells) {
+        const was = members.find((m) => m.id === n.id);
+        const y0 = was ? box(was)?.y : undefined;
+        if (y0 !== undefined && n.y !== undefined && n.y !== y0) shift.set(n.id, y0 - n.y);
+      }
+      frameH.set(frame.id, laid.h);
+      continue;
+    }
     const boxes = new Map(members.flatMap((m) => {
       const b = box(m);
       return b ? [[m.id, b] satisfies [string, Box]] : [];

@@ -1,6 +1,6 @@
 // 画面の「元に戻す」が送る操作の組み立て。
 // 画面（src/client/main.ts）だけが使う。applyOps との往復をテストで確かめられるように、DOM を使わない関数にしてある。
-import { isRecord, isSolid, membersOf, type El } from "./model.ts";
+import { isArranged, isRecord, isSolid, membersOf, type El } from "./model.ts";
 
 /** 要素の位置と大きさを決める項目 */
 export const GEOMETRY = ["x", "y", "w", "h", "points", "from", "to"] as const;
@@ -62,7 +62,7 @@ export function restoreOp(before: ReadonlyMap<string, El>, ops: readonly unknown
   const old = [...before.values()].map((e) => origin.get(e.id) ?? e);
   const members: Record<string, string[]> = {};
   for (const c of old) {
-    if (c.type !== "container" || c.cols === undefined) continue;
+    if (!isArranged(c)) continue;
     const ids = membersOf(old, c).flatMap((m) => (isSolid(m) ? [m.id] : []));
     if (touched.has(c.id) || ids.some((id) => touched.has(id))) members[c.id] = ids;
   }

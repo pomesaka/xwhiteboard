@@ -44,6 +44,7 @@ CLI（src/cli.ts）──HTTP──┐
 - **木のたたみは、ブラウザ（localStorage）だけが持つ**。ファイル、サーバー、書き出しは知らない。見せ方の決まりは`src/shared/fold.ts`にある。
 - **見た目の検査（`src/shared/check.ts`）は描かずに測る**。純粋な関数で、ファイルの有無のようにボードの外を見る検査は、呼ぶ側が`CheckContext`で手段を渡す。
 - **まとめの帯（`summary`）は中身を持たない**。付箋を状態で集める決まりは`src/shared/summary.ts`の`summarize`の1か所で、画面、帯の高さ、`xwb summary`、`xwb ls`、検査、書き出しが、全部そこを通る。
+- **木として並べる枠（`arrange: "tree"`）は、列で並べるセクション（`cols`）と同じ時点で、xwb が並べ直す**。親子はボードの矢印だけから読み、並べ方は`src/shared/tree-arrange.ts`の`layoutTree`の1か所。画面のたたみ（`fold.ts`）も、並べる枠はこれで詰める。
 - **型（`src/shared/template.ts`）は専用の要素を持たない**。`matrix`・`versus`・`tree`を、ふつうの要素を足す操作に展開し、全体を透明な枠（`frame: "none"`のセクション）で囲む。
 
 エージェントから見た使い方（要素の形、コマンド、検査の種類）は`docs/agent-guide.md`にまとまっている。ここがCLIの仕様書を兼ねる。

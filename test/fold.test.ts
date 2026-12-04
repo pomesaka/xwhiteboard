@@ -92,9 +92,25 @@ describe("詰める", () => {
     expect(v.frameH.get("tr")).toBe(hOf(fresh, "tr"));
   });
 
-  test("木でない中身は動かさない", () => {
-    const els = tree([{ op: "add", el: { id: "note", type: "shape", x: 300, y: 200 } }]);
+  // arrange の無い木（前のファイルの型）。矢印でつながらない付箋は、木の節ではない
+  test("並べない木では、木でない中身は動かさない", () => {
+    const els = tree([{ op: "set", id: "tr", patch: { arrange: null } }, { op: "add", el: { id: "note", type: "shape", x: 300, y: 200 } }]);
     expect(foldView(treeIndex(els), new Set(["tr-2"])).shift.has("note")).toBe(false);
+  });
+
+  // 並べる木では、つながらない付箋も根として並ぶ。たたんだ見え方も、並べ直しと同じ決まりで詰める
+  test("並べる木をたたんだ見え方は、子の無い木を並べ直した位置と同じ", () => {
+    const titled = { title: "見出しのある節", text: "本文が 2 行に\nわたる節", children: [{ text: "A", children: ["A1", "A2"] }, "B"] };
+    const folded = build({ op: "template", kind: "tree", id: "tr", x: 0, y: 0, root: titled }, { op: "add", el: { id: "note", type: "shape", x: 300, y: 2000 } });
+    const fresh = build({ op: "template", kind: "tree", id: "tr", x: 0, y: 0, root: { ...titled, children: ["A", "B"] } }, { op: "add", el: { id: "note", type: "shape", x: 300, y: 2000 } });
+    const v = foldView(treeIndex(folded), new Set(["tr-2"]));
+    const shown = (id: string, freshId: string): [number, number] => [yOf(folded, id) - (v.shift.get(id) ?? 0), yOf(fresh, freshId)];
+    const pairs: [string, string][] = [["tr-1", "tr-1"], ["tr-2", "tr-2"], ["tr-5", "tr-3"], ["note", "note"]];
+    for (const [id, freshId] of pairs) {
+      const [got, want] = shown(id, freshId);
+      expect(got).toBe(want);
+    }
+    expect(v.frameH.get("tr")).toBe(hOf(fresh, "tr"));
   });
 
   // 乱数のテスト（fuzz.test.ts）と同じ決まり。親が 2 つ、輪の 2 つは、乱数で当たりにくい形を固定して残す

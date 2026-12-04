@@ -2,6 +2,7 @@
 // WHY 専用の要素にしない: 展開した後は、セクション・付箋・文字・矢印なので、人がいつもの操作で直せて、見た目の検査もそのまま効く。
 // エージェントは中身を渡すだけで、座標と大きさはここで決める。
 import { COLORS, DEFAULT_SIZE, GAP, PAD, TITLE_H, boxOf, colWidth, isRecord, parseEl, type Box, type Point, type Res } from "./model.ts";
+import { TREE_GAP_X, TREE_NODE_H } from "./tree-arrange.ts";
 
 export const TEMPLATES = ["matrix", "versus", "tree"] as const;
 
@@ -23,9 +24,13 @@ const VS_W = 80;
 const SIDE_W = 150;
 const HEAD_H = 34;
 const TITLE_ROW = 64;
-/** 木の箱の高さと、段の間。箱の幅は、付箋の既定の幅 */
-const NODE_H = 72;
-const NODE_GAP_X = 70;
+/**
+ * 木の箱の高さと、段の間。箱の幅は、付箋の既定の幅。
+ * 型が置くのは最初の位置で、枠に付く arrange: "tree" が、まとまりの最後に tree-arrange.ts の決まりで並べ直す（文字に合わせて箱を伸ばす）。
+ * 最初の位置は、兄弟の順を読むのに使う
+ */
+const NODE_H = TREE_NODE_H;
+const NODE_GAP_X = TREE_GAP_X;
 /** 節の数の上限。id は「型の id（24 文字まで）-親-子」で、3 桁の番号まで要素の id の上限（40 文字）に収まる */
 const MAX_TREE_NODES = 100;
 /** 透明な枠の、左右の余白の合計。w（型の全体の幅）は、透明な枠の幅。関数で読む理由は noteSize と同じ（model.ts の PAD が、まだ初期化されていない） */
@@ -217,7 +222,7 @@ function tree(op: Record<string, unknown>, id: string, [x0, y0]: Point): Res<Ops
   const nodeW = noteSize().w;
   const slot = NODE_H + GAP;
   const place = (node: TreeNode, depth: number, top: number): void => {
-    // 文字の多い節は、箱を高くせず、検査（small-text）に任せる。段の高さをそろえるため
+    // ここで置くのは最初の位置だけ。箱の大きさと最後の位置は、枠の arrange が並べ直して決める（文字の多い節は箱が伸びる）
     const ny = top + (node.leaves * slot - GAP) / 2 - NODE_H / 2;
     ops.push({ op: "add", el: { type: "shape", shape: "round", color: depth === 0 ? "ink" : node.children.length > 0 ? "blue" : "white", ...node.fields, id: node.id, x: x0 + depth * (nodeW + NODE_GAP_X), y: ny, w: nodeW, h: NODE_H } });
     let at = top;
@@ -255,7 +260,7 @@ export function expandTemplate(op: Record<string, unknown>, origin: Point, prefi
   const body = kind === "matrix" ? matrix(op, id, inner) : kind === "versus" ? versus(op, id, inner) : tree(op, id, inner);
   if (!body.ok) return body;
   const frame = frameBox(at, body.value);
-  return { ok: true, value: { ops: [{ op: "add", el: { id, type: "container", frame: "none", ...frame } }, ...body.value], size: { w: frame.w, h: frame.h } } };
+  return { ok: true, value: { ops: [{ op: "add", el: { id, type: "container", frame: "none", ...(kind === "tree" ? { arrange: "tree" } : {}), ...frame } }, ...body.value], size: { w: frame.w, h: frame.h } } };
 }
 
 /**

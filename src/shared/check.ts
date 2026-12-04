@@ -1,8 +1,10 @@
 // ボードの見た目の問題を、描かずに測る。エージェントが、スクショを見なくても崩れに気づけるようにする。
 // 文字と表の大きさは見積もり（model.ts の sizeOf）なので、画面で測った値とは数 px ずれる。
-import { sectionTop, CARRIABLE, FONT, NOTE_SUB_FONT, NOTE_STATUS, NOTE_TITLE_FONT, PAD, STATUS_LABEL, TITLE_H, isOverdue, membersOf, ridersOf, metaParts, statusBadge, boxOf, colWidth, summaryWidth, SUMMARY_W, isSolid, textWidth, type Box, type Doc, type El, type MetaPart, type Point, type ShapeKind } from "./model.ts";
+import { isArranged, sectionTop, CARRIABLE, FONT, NOTE_SUB_FONT, NOTE_STATUS, NOTE_TITLE_FONT, PAD, STATUS_LABEL, TITLE_H, isOverdue, membersOf, ridersOf, metaParts, statusBadge, boxOf, colWidth, summaryWidth, SUMMARY_W, isSolid, textWidth, type Box, type Doc, type El, type MetaPart, type Point, type ShapeKind } from "./model.ts";
 import { FILL, HIGHLIGHT, PAPER, TABLE_CELL, TABLE_HEAD, colorDistance } from "./colors.ts";
 import { ganttLayout } from "./gantt.ts";
+import { treeParents } from "./tree-arrange.ts";
+import { boldWidth, fittedFont, innerSize, SMALL_FONT, titleLines } from "./fit.ts";
 import type { Color } from "./model.ts";
 import { collect, columnsOf, filterKey, filterOf, filterTitle, rowsFor } from "./summary.ts";
 import type { FileLinkState } from "./file-link.ts";
@@ -24,6 +26,8 @@ export type IssueKind =
   | "label-overlap"
   /** 図形の文字が、収めるために読みにくい大きさまで小さくなっている */
   | "small-text"
+  /** 木として並べる枠（arrange）の中の矢印が、木になっていない（親が 2 つある節、輪） */
+  | "tree-shape"
   /** 図形の文字が、いちばん小さくしても収まらない */
   | "text-overflow"
   /** ガントの行の名前が欄に入りきらず「…」で切れている。または、印の名前がガントの枠からはみ出している */
@@ -96,6 +100,8 @@ export const LEVEL: Record<IssueKind, IssueLevel> = {
   "dead-link": "break",
   "bare-url": "break",
   "bare-domain": "style",
+  // 並べ直しは、先の矢印の親か、輪の中の左の節を根にして並べるので、見た目は崩れない。ただ、残った矢印が木と逆に走る
+  "tree-shape": "style",
   "narrow-column": "break",
   "nested-section": "break",
   // 見えない枠が場所を取り、format で 1 つのまとまりとして動く。画面では気づけないが、見た目は崩れていない
@@ -142,13 +148,6 @@ const TOLERANCE = 4;
 const MIN_SUMMARY_COL = 200;
 /** セクションの端からこれより近い中身は、詰まっているとみなす */
 const MIN_MARGIN = 10;
-/** 図形の文字は、これより小さくなったら読みにくい。これ未満にはしない（画面の fitText と同じ下限） */
-const SMALL_FONT = 11;
-const MIN_FONT = 9;
-const SHAPE_FONT = 15;
-const LINE = 1.4;
-/** 付箋の札の段（状態の札、tag、発言者を並べる 1 段）の高さ。どれか 1 つでもあれば、この高さを取る。画面の CSS（.shape .meta）と同じ値 */
-const META_H = 21;
 /**
  * 札の段の横の大きさ。文字の大きさ、状態の札と発言者の札の左右の余白の合計、札どうしの間、tag の字の間。
  * 画面の CSS（--board-text-tag、.shape .st と .who の padding、.shape .meta の gap、.shape .tag の letter-spacing）と同じ値
@@ -271,58 +270,6 @@ function segmentCrosses(a: Point, b: Point, box: Box): boolean {
 }
 
 /**
- * 図形の中の、文字が入る場所の大きさ。画面の CSS（board.css の .shape と .s-* の padding）に合わせてある。
- * 割合の padding は、CSS では幅を基準に決まる。
- */
-function innerSize(kind: ShapeKind, w: number, h: number): { w: number; h: number } {
-  switch (kind) {
-    case "ellipse":
-      return { w: w * 0.72, h: h - w * 0.24 };
-    case "diamond":
-      return { w: w * 0.6, h: h - w * 0.36 };
-    case "hexagon":
-    case "parallelogram":
-      return { w: w * 0.64, h: h - 20 };
-    case "cloud":
-      return { w: w * 0.68, h: h - w * 0.34 };
-    case "pill":
-      return { w: w - 40, h: h - 20 };
-    case "cylinder":
-      return { w: w - 24, h: h - 38 };
-    case "document":
-      return { w: w - 24, h: h - 30 };
-    case "queue":
-      return { w: w - 42, h: h - 20 };
-    default:
-      return { w: w - 24, h: h - 20 };
-  }
-}
-
-/**
- * 太字の文字の幅。付箋の見出しに使う。
- * WHY textWidth を使わない: textWidth は半角を一律 0.58em で見積もる。太字の半角はそれより広く、
- * 見積もりでは 1 行に入る見出し（「VALUE 案を外向けに掲げる」）が、画面では折り返した。
- * 測った値（2026-11-18、Chrome、Hiragino Sans の太字 15px、1 文字の px）:
- * 全角 15.0。大文字は W 16.2、M 15.1、そのほかは O と Q の 12.9 がいちばん広い（平均 11.7）。数字はどれも 11.1。
- * 小文字は平均 9.6（m は 15.8）。記号は % 14.5、@ 14.3、& 13.4。空白 5.0。
- * WHY 大文字と数字は、いちばん広い字の幅で見積もる: 平均で見積もると、M や W の並ぶ見出しが、検査に出ないまま画面で折り返す。
- * 多めに出るぶんには、見出しを短くすれば済む。
- * WHY 小文字は平均: 英単語の見出しはよくあり、いちばん広い字（m）で見積もると、入る見出しまで検査に出る。
- */
-function boldWidth(s: string, px: number): number {
-  let em = 0;
-  for (const ch of s) em += (ch.codePointAt(0) ?? 0) > 0xff ? 1 : /[WM%@&]/.test(ch) ? 1.08 : /[A-Z]/.test(ch) ? 0.86 : /[0-9]/.test(ch) ? 0.75 : 0.64;
-  return em * px;
-}
-
-/** 付箋の見出しが、何行になるか。見出しが無ければ 0 */
-function titleLines(el: El): number {
-  if (!el.title) return 0;
-  const inner = innerSize(el.shape ?? "note", el.w ?? 0, el.h ?? 0);
-  return Math.max(1, Math.ceil(boldWidth(el.title, NOTE_TITLE_FONT) / Math.max(NOTE_TITLE_FONT, inner.w)));
-}
-
-/**
  * 付箋の札の段（状態の札、tag、期限、発言者）を 1 段に並べたときの幅。札が無ければ 0。
  * 文字の幅は見積もり（boldWidth）で、半角は広めに数える。多めに出るぶんには、札を短くすれば済む
  */
@@ -331,20 +278,6 @@ function metaWidth(el: El): number {
   const extra = (p: MetaPart): number => (p.kind === "status" || p.kind === "who" ? META_PILL_PAD : p.kind === "tag" ? [...p.text].length * META_TAG_SPACING * META_FONT : 0);
   const parts = metaParts(el);
   return parts.reduce((sum, p) => sum + boldWidth(p.text, META_FONT) + extra(p), 0) + Math.max(0, parts.length - 1) * META_GAP;
-}
-
-/** 図形の文字が収まる、いちばん大きい文字の大きさ。いちばん小さくしても収まらなければ null */
-function fittedFont(el: El): number | null {
-  const inner = innerSize(el.shape ?? "note", el.w ?? 0, el.h ?? 0);
-  // 本文が空なら、行は無い（見出しだけの付箋）
-  const lines = el.text ? plainText(el.text).split("\n") : [];
-  const heading = titleLines(el);
-  const room = inner.h - (metaParts(el).length > 0 ? META_H : 0) - (heading > 0 ? heading * NOTE_TITLE_FONT * LINE + 2 : 0);
-  for (let px = el.size ? FONT[el.size] : el.title ? NOTE_SUB_FONT : SHAPE_FONT; px >= MIN_FONT; px--) {
-    const count = lines.reduce((n, l) => n + Math.max(1, Math.ceil(textWidth(l, px) / Math.max(px, inner.w))), 0);
-    if (count * px * LINE <= room) return px;
-  }
-  return null;
 }
 
 // ---- 同じ中身の繰り返し ----
@@ -596,10 +529,10 @@ function findIssues(doc: Doc, ctx: CheckContext): Found[] {
     const w = colWidth(box, el.cols);
     if (w < MIN_COL_W) issues.push({ kind: "narrow-column", ids: [el.id], message: `セクション ${el.id} の 1 列の幅が ${w} しかない（cols ${el.cols}）。cols を減らすか、セクションの w を増やす`, px: w });
   }
-  // 列で並べるセクションの中の、別のセクション。
-  // 列で並べるセクションは、中のセクションを枠として扱わない（中のセクションの中身も、外側の列に並ぶ）ので、入れ子が崩れる
+  // 列で並べるセクションと木の枠の中の、別のセクション。
+  // どちらも、中のセクションを枠として扱わない（中のセクションの中身も、外側の列や木に並ぶ）ので、入れ子が崩れる
   for (const outer of doc.elements) {
-    const box = outer.type === "container" && outer.cols !== undefined ? boxOf(outer) : null;
+    const box = isArranged(outer) ? boxOf(outer) : null;
     if (!box) continue;
     for (const inner of doc.elements) {
       const b = inner.type === "container" && inner.id !== outer.id ? boxOf(inner) : null;
@@ -607,7 +540,7 @@ function findIssues(doc: Doc, ctx: CheckContext): Found[] {
       const cx = b.x + b.w / 2;
       const cy = b.y + b.h / 2;
       if (cx < box.x || cx > box.x + box.w || cy < box.y || cy > box.y + box.h) continue;
-      issues.push({ kind: "nested-section", ids: [inner.id, outer.id], message: `セクション ${inner.id} が、列で並べるセクション ${outer.id} の中にある。列で並べるセクションは、中のセクションを扱わない。${inner.id} を外へ出すか、${outer.id} の cols を消して座標で置く` });
+      issues.push({ kind: "nested-section", ids: [inner.id, outer.id], message: `セクション ${inner.id} が、${outer.cols !== undefined ? "列で並べるセクション" : "木の枠"} ${outer.id} の中にある。xwb が並べるセクションは、中のセクションを扱わない。${inner.id} を外へ出すか、${outer.id} の ${outer.cols !== undefined ? "cols" : "arrange"} を消して座標で置く` });
     }
   }
   const byId = new Map(doc.elements.map((e) => [e.id, e]));
@@ -660,6 +593,18 @@ function findIssues(doc: Doc, ctx: CheckContext): Found[] {
         issues.push({ kind: "cramped", ids: [m.el.id, s.el.id], message: `${m.el.id} が${sectionName(s.el)}の端に詰まっている（余白 ${round(margin)}。${PAD} 空ける）`, px: round(margin) });
       }
     }
+  }
+
+  // 木として並べる枠の、矢印の形
+  for (const c of doc.elements) {
+    if (c.type !== "container" || c.arrange !== "tree") continue;
+    const nodes = membersOf(doc.elements, c).filter((m) => m.type === "shape");
+    const { parent, extra, cycles } = treeParents(nodes, doc.elements);
+    for (const a of extra) {
+      issues.push({ kind: "tree-shape", ids: [a.id, c.id], message: `矢印 ${a.id} の先の ${String(a.to)} には、もう親（${parent.get(String(a.to))}）がある。木の枠 ${c.id} は先の矢印の親の下に並べるので、この矢印は木と逆に走る。親を 1 つにする（矢印を消すか、節を分ける）` });
+    }
+    const looped = nodes.filter((n) => cycles.has(n.id)).map((n) => n.id);
+    if (looped.length > 0) issues.push({ kind: "tree-shape", ids: [...looped, c.id], message: `木の枠 ${c.id} の矢印が輪になっている（${looped.join("、")}）。根が決まらないので、輪の中で左の節を根にして並べた。輪の矢印を 1 本消す` });
   }
 
   // 矢印
