@@ -75,6 +75,14 @@ export function treeParents(idx: TreeIndex): Set<string> {
   return new Set([...idx.kids.keys()].filter((id) => solid.has(id)));
 }
 
+/** たたむボタンを出す、下の節の数の下限。これより少ない枝は、たたんでも木が小さくならない */
+export const MIN_FOLD = 3;
+
+/** たたむボタンを出す節。下の節が MIN_FOLD 以上ある節（pomesaka の指定、2026-12-04） */
+export function foldable(idx: TreeIndex): Set<string> {
+  return new Set([...treeParents(idx)].filter((id) => descendantsOf(idx, id).size >= MIN_FOLD));
+}
+
 /**
  * 覚えたたたみ（id → 覚えたときの節の文字）のうち、今のボードで効くもの。
  * 外すのは、節が消えたとき、節の文字が変わったとき（人が画面で直したときも）、子が無くなったとき。

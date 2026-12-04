@@ -8,7 +8,7 @@ import { GANTT_GROUP_H, GANTT_GROUP_ROW_H, segmentsOf, GANTT_MARK_H, GANTT_PAD, 
 import type { EndMark, ShapeKind, SummaryFilter } from "../shared/model.ts";
 import { restoreOp, withGeometry } from "../shared/restore.ts";
 import { focusLabel, keptOnFocus } from "../shared/focus.ts";
-import { foldSig, foldView, liveFolds, treeIndex, treeParents, type FoldView } from "../shared/fold.ts";
+import { foldable, foldSig, foldView, liveFolds, treeIndex, treeParents, type FoldView } from "../shared/fold.ts";
 import { collect, columnsOf, filterOf, filterTitle, itemsOf, type Row } from "../shared/summary.ts";
 
 const SVG_NS ="http://www.w3.org/2000/svg";
@@ -168,7 +168,10 @@ function rectOf(el: El): Box | null {
 const FOLD_KEY = `xwb-fold:${boardPath}`;
 const folds = new Map<string, string>(readFolds());
 let fold: FoldView = foldView(treeIndex([]), new Set());
+/** たたむボタンを出す節（下の節が 3 つ以上か、今たたんでいる節） */
 let foldParents = new Set<string>();
+/** 節ごとのたたむボタン。節の箱の中でなく、要素の層に置く（付箋の箱は中身を切り、中に置くと文字に重なるため） */
+const foldBtns = new Map<string, HTMLButtonElement>();
 
 function readFolds(): [string, string][] {
   try {
@@ -190,8 +193,8 @@ function saveFolds(): void {
  */
 function computeFold(): void {
   const idx = treeIndex(exporting ? [] : [...els.values()]);
-  foldParents = treeParents(idx);
-  const live = liveFolds(idx, folds, foldParents);
+  const live = liveFolds(idx, folds, treeParents(idx));
+  foldParents = new Set([...foldable(idx), ...live]);
   if (live.size !== folds.size && !exporting) {
     for (const id of folds.keys()) if (!live.has(id)) folds.delete(id);
     saveFolds();
@@ -217,25 +220,37 @@ function placeNode(el: El, n: HTMLElement): void {
   const h = fold.frameH.get(el.id) ?? (el.type === "text" || el.type === "table" ? undefined : el.h);
   n.style.height = h === undefined ? "" : `${h}px`;
   n.style.display = fold.hidden.has(el.id) ? "none" : "";
-  let btn = n.querySelector(":scope > .fold");
-  if (!foldParents.has(el.id)) {
-    btn?.remove();
+  placeFoldButton(el);
+}
+
+/** たたむボタンを、節の右の縁の真ん中（子への線が出る所）に置く。出さない節のボタンは外す */
+function placeFoldButton(el: El): void {
+  const old = foldBtns.get(el.id);
+  const b = rectOf(el);
+  if (!foldParents.has(el.id) || fold.hidden.has(el.id) || !b) {
+    old?.remove();
+    foldBtns.delete(el.id);
     return;
   }
-  if (!(btn instanceof HTMLButtonElement)) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "fold";
+  let btn = old;
+  if (!btn) {
+    btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "fold";
+    btn.dataset.fold = el.id;
     // 押したときに、節を選んだり動かしたりしない
-    b.addEventListener("pointerdown", (ev) => ev.stopPropagation());
-    b.addEventListener("dblclick", (ev) => ev.stopPropagation());
-    b.addEventListener("click", (ev) => {
+    btn.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+    btn.addEventListener("dblclick", (ev) => ev.stopPropagation());
+    btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       toggleFold(el.id);
     });
-    n.append(b);
-    btn = b;
+    elsLayer.append(btn);
+    foldBtns.set(el.id, btn);
   }
+  btn.style.left = `${b.x + b.w}px`;
+  btn.style.top = `${b.y + b.h / 2}px`;
+  btn.classList.toggle("on-ink", el.type === "shape" && el.color === "ink");
   const count = fold.counts.get(el.id);
   btn.classList.toggle("open", count === undefined);
   btn.textContent = count === undefined ? "−" : `+${count}`;
@@ -1221,6 +1236,12 @@ function refresh(): void {
   for (const el of els.values()) {
     const n = nodes.get(el.id);
     if (n) placeNode(el, n);
+  }
+  // 消えた節と、ボタンを出さなくなった節のボタンを外す
+  for (const [id, btn] of foldBtns) {
+    if (els.has(id) && foldParents.has(id)) continue;
+    btn.remove();
+    foldBtns.delete(id);
   }
   syncSummaries();
   fitFocus();

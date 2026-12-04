@@ -1,7 +1,7 @@
 // 木のたたみ（src/shared/fold.ts）。画面だけの状態で、ファイルの座標は変えない
 import { describe, expect, test } from "bun:test";
 import { applyOps, emptyDoc, GAP, type El } from "../src/shared/model.ts";
-import { childrenOf, foldView, liveFolds, treeIndex } from "../src/shared/fold.ts";
+import { childrenOf, foldable, foldView, liveFolds, treeIndex } from "../src/shared/fold.ts";
 
 /** 根 tr-1 の子が A（tr-2。子は A1 tr-3、A2 tr-4）と B（tr-5） */
 const ROOT = { text: "根", children: [{ text: "A", children: ["A1", "A2"] }, "B"] };
@@ -109,6 +109,11 @@ describe("詰める", () => {
       for (const [i, p] of shown.entries()) for (const q of shown.slice(i + 1)) expect(p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h).toBe(false);
     }
   });
+});
+
+test("たたむボタンは、下の節が 3 つ以上の節にだけ出す（根は 4、A は 2）", () => {
+  expect([...foldable(treeIndex(tree()))]).toEqual(["tr-1"]);
+  expect([...foldable(treeIndex(tree([{ op: "add", el: { id: "a3", type: "shape", x: 600, y: 100, w: 100, h: 40 } }, { op: "add", el: { id: "aa3", type: "arrow", from: "tr-2", to: "a3" } }])))].sort()).toEqual(["tr-1", "tr-2"]);
 });
 
 describe("覚えたたたみを戻すか", () => {
