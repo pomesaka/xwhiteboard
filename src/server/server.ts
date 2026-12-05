@@ -1,6 +1,6 @@
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import tailwind from "bun-plugin-tailwind";
 import { COMMENT_IMAGE_DIR, COMMENT_IMAGE_MIME, commentImagePath, saveCommentImage } from "./comment-images.ts";
 import { applyOps, checkCommentImages, commentPayload, emptyDoc, isRecord, isSafeSrc, localDay, parseDoc, pendingChanges, serialize, trackHuman, type Applied, type Doc, type El, type Res } from "../shared/model.ts";
@@ -228,6 +228,13 @@ export async function startServer(port: number): Promise<void> {
   const token = loadToken();
   const filesToken = fileToken(token);
 
+  /** xwb shot の既定の書き出し先のフォルダ（作業コピーの外）。無ければ作る */
+  const shotDir = (): string => {
+    const dir = join(tmpdir(), "xwb-shot");
+    mkdirSync(dir, { recursive: true });
+    return dir;
+  };
+
   const takeShot = async (board: Board, out: string, scale: number, comments = false): Promise<{ out: string; width: number; height: number }> =>
     unwrap(await shoot(`${pageUrl(board.path, `&export=1${comments ? "&comments=1" : ""}`)}#k=${token}`, board.doc, out, scale, comments), 500);
 
@@ -426,7 +433,11 @@ export async function startServer(port: number): Promise<void> {
       case "POST /api/shot": {
         const b = await body(req);
         const board = getBoard(boardPath(b.board));
-        const out = typeof b.out === "string" && isAbsolute(b.out) ? b.out : `${board.path.slice(0, -BOARD_EXT.length)}.board.png`;
+        if (b.out !== undefined && (typeof b.out !== "string" || !isAbsolute(b.out) || !b.out.endsWith(".png"))) throw new HttpError(400, "out は .png で終わる絶対パス");
+        // WHY 既定は一時フォルダ: ボードの隣に書くと、会議のリポジトリの作業コピーに画像が増え、jj が取り込む。残す画像は、出力先を書いて置く
+        // ボードの絶対パスのハッシュを名前に入れる。別のフォルダの同じ名前のボード（日付の名前の議事録）が、互いの画像を上書きしないように
+        const tag = new Bun.CryptoHasher("sha256").update(board.path).digest("hex").slice(0, 8);
+        const out = typeof b.out === "string" ? b.out : join(shotDir(), `${basename(board.path, BOARD_EXT)}-${tag}.board.png`);
         return json(await takeShot(board, out, b.scale === undefined ? 2 : num(b.scale, "scale"), b.comments === true));
       }
       case "POST /api/stop":

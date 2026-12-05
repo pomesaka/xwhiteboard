@@ -9,6 +9,8 @@ import { loadToken } from "./server/token.ts";
 import { FORMAT_MAX_COLS } from "./shared/format.ts";
 import { boxOf, isRecord, parseEl, serialize } from "./shared/model.ts";
 import { collect, itemsOf } from "./shared/summary.ts";
+import { outline } from "./shared/outline.ts";
+import { arityError, parseArgs } from "./cli-args.ts";
 
 const USAGE = `xwb: ローカルで動くホワイトボード
 
@@ -22,6 +24,7 @@ const USAGE = `xwb: ローカルで動くホワイトボード
   xwb title <board> <題名>                      題名を変える
   xwb ls <board>                                要素の一覧（文字と表は見積もった w・h 付き。まとめの帯は h と items 付き）
   xwb summary <board>                           付箋の状態ごとの一覧（決定・未決・宿題・持ち越し・優先）
+  xwb outline <board>                           議題のセクションごとに、問い・結論と付箋の文字を並べる（議事録を書く前に読む）
   xwb claim <board> <json>                      書き込み中の範囲を枠で示す（{x,y,w,h,label,ttl}）
   xwb unclaim <board> [id]                      枠を消す
   xwb focus <board> [セクションの id]            話している議題のセクションを残して、ほかを薄くする（id 無しでやめる）
@@ -34,8 +37,8 @@ const USAGE = `xwb: ローカルで動くホワイトボード
   xwb changes <board> [--clear]                人がブラウザで変えた要素の一覧（--clear で、一覧を返して消す）
   xwb reply <board> <コメントの id> <本文>       コメントに返事を書く
   xwb resolve <board> <コメントの id> [--reopen] コメントを解決済みにする（--reopen で未解決に戻す）
-  xwb shot <board> [-o 出力.png] [--scale 2] [--comments]
-                                                ボード全体を PNG に書き出す（--comments でコメントも出す）
+  xwb shot <board> [出力.png] [--scale 2] [--comments]
+                                                ボード全体を PNG に書き出す（--comments でコメントも出す。出力の既定は一時フォルダの xwb-shot/）
   xwb convert <前の形.board.js> [-o 出力] [--force]  前の形のボードを変換する
   xwb channel [--root フォルダ]                  Claude Code のチャネルとして動く（.mcp.json から起動される）
   xwb channels                                  つながっているチャネルの一覧
@@ -46,20 +49,6 @@ const USAGE = `xwb: ローカルで動くホワイトボード
 ポートは環境変数 XWB_PORT（既定 ${DEFAULT_PORT}）。書き方は docs/agent-guide.md。`;
 
 class CliError extends Error {}
-
-function parseArgs(argv: string[]): { pos: string[]; flags: Map<string, string> } {
-  const pos: string[] = [];
-  const flags = new Map<string, string>();
-  const bool = new Set(["--no-open", "--force", "--help", "--comments", "--reopen", "--clear", "--dry-run", "--rebuild", "--style"]);
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i] ?? "";
-    if (a === "-o") flags.set("--out", argv[++i] ?? "");
-    else if (bool.has(a)) flags.set(a, "true");
-    else if (a.startsWith("--")) flags.set(a, argv[++i] ?? "");
-    else pos.push(a);
-  }
-  return { pos, flags };
-}
 
 async function request(path: string, init: RequestInit): Promise<unknown> {
   await ensureServer();
@@ -91,11 +80,15 @@ const print = (v: unknown): void => console.log(JSON.stringify(v, null, 2));
 
 async function main(): Promise<void> {
   const [cmd, ...rest] = process.argv.slice(2);
-  const { pos, flags } = parseArgs(rest);
+  const { pos, flags, error } = parseArgs(rest);
   if (!cmd || cmd === "help" || cmd === "--help" || flags.has("--help")) {
     console.log(USAGE);
     return;
   }
+  // 断りには、そのコマンドの使い方の行だけを添える（全文だと、肝心の 1 行が埋もれる）
+  const usageOf = (): string => USAGE.split("\n").filter((l) => l.trimStart().startsWith(`xwb ${cmd} `)).join("\n");
+  const bad = error ?? arityError(cmd, pos);
+  if (bad !== undefined && bad !== null) throw new CliError(`${bad}\n\n${usageOf()}`);
   switch (cmd) {
     case "serve":
       await startServer(port);
@@ -205,6 +198,15 @@ async function main(): Promise<void> {
       print(isRecord(res) && Array.isArray(res.updated) ? { moved: res.updated.map((e) => (isRecord(e) ? e.id : e)) } : res);
       return;
     }
+    case "outline": {
+      const j = await request(`/api/board?board=${encodeURIComponent(boardArg(pos[0]))}`, {});
+      const raws: unknown[] = isRecord(j) && Array.isArray(j.elements) ? j.elements : [];
+      print(outline(raws.flatMap((raw) => {
+        const el = parseEl(raw);
+        return el.ok ? [el.value] : [];
+      })));
+      return;
+    }
     case "summary": {
       // 付箋の状態ごとの一覧。まとめの帯の要素がボードに無くても使える
       const res = await request(`/api/summary?board=${encodeURIComponent(boardArg(pos[0]))}`, {});
@@ -252,7 +254,10 @@ async function main(): Promise<void> {
       await call("/api/unclaim", { board: boardArg(pos[0]), ...(pos[1] ? { id: pos[1] } : {}) });
       return;
     case "shot": {
-      const out = flags.get("--out");
+      if (pos[1] !== undefined && flags.has("--out")) throw new CliError("出力先は、-o か 2 つめの引数のどちらか 1 つで書く");
+      const out = pos[1] ?? flags.get("--out");
+      // サーバーも断るが、ここでは書いたままの値を見せて断る（サーバーは絶対パスにした後の値しか知らない）
+      if (out !== undefined && !out.endsWith(".png")) throw new CliError(`出力先は .png で終わる名前にする: ${out}`);
       const scale = flags.get("--scale");
       print(await call("/api/shot", { board: boardArg(pos[0]), ...(out ? { out: resolve(out) } : {}), ...(scale ? { scale: Number(scale) } : {}), comments: flags.has("--comments") }));
       return;

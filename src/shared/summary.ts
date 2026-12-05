@@ -32,7 +32,7 @@ function labelOf(el: El): string {
  * 付箋ごとの、入っているセクション。中身の決まりは membersOf と同じ（中心が枠の中）。
  * 2 つ以上の枠に入る付箋は、面積がいちばん小さい枠のセクション。透明な枠（frame: "none"）は数えない
  */
-function sectionsOf(els: readonly El[]): Map<string, El> {
+export function sectionsOf(els: readonly El[]): Map<string, El> {
   const area = (c: El): number => {
     const b = boxOf(c);
     return b ? b.w * b.h : Infinity;

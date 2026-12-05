@@ -32,7 +32,7 @@ bin/xwb add "$BOARD" '{"id":"t1","type":"container","title":"列","w":504,"cols"
 bin/xwb add "$BOARD" --in t1 '{"id":"a","type":"shape","text":"付箋"}' | jq -c '.[] | {id, x, y}'
 bin/xwb ls "$BOARD" | jq -c '.elements[] | {id, x, y, w, h}'    # 全部の要素の位置と大きさ
 bin/xwb check "$BOARD" | jq -c .                                  # 見た目の検査。問題が無ければ []
-bin/xwb shot "$BOARD"                                             # $DIR/v.board.png に書き出す。Read で見る
+bin/xwb shot "$BOARD" "$DIR/v.board.png"                          # 出力先を書かなければ一時フォルダの xwb-shot/ に書く。Read で見る
 ```
 
 `apply`、`set`、`template`、`focus`などの書き方は`docs/agent-guide.md`にある。
